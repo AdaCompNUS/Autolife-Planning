@@ -416,3 +416,129 @@ class OmplVampPlanner:
         are preserved.
         """
         ...
+
+
+class MimicRule:
+    """Linear follower relation: q_full[follower_full_idx] = multiplier * q_active[leader_active_idx] + offset."""
+
+    follower_full_idx: int
+    leader_active_idx: int
+    multiplier: float
+    offset: float
+
+    @overload
+    def __init__(self) -> None: ...
+    @overload
+    def __init__(
+        self,
+        follower_full_idx: int,
+        leader_active_idx: int,
+        multiplier: float = 1.0,
+        offset: float = 0.0,
+    ) -> None: ...
+
+
+class DiversePrmConfig:
+    """Configuration for ``DiversePrmPlanner.plan_diverse``."""
+
+    num_samples: int
+    k_neighbors: int
+    max_paths: int
+    min_frechet_xy: float
+    min_frechet_body: float
+    block_radius: float
+    max_detour_ratio: float
+    uvd_samples: int
+    shortcut_passes: int
+    check_resolution: int
+    max_block_attempts: int
+    max_lazy_repairs: int
+    num_threads: int
+    seed: int
+    require_uvd_distinct: bool
+    num_particles: int
+    clearance_margin: float
+    clearance_weight: float
+
+    def __init__(self) -> None: ...
+
+
+class DiversePlanResult:
+    """Result of ``DiversePrmPlanner.plan_diverse``."""
+
+    @property
+    def solved(self) -> bool: ...
+    @property
+    def paths(self) -> list[NDArray[np.float64]]: ...
+    @property
+    def path_costs(self) -> list[float]: ...
+    @property
+    def particle_paths(self) -> list[NDArray[np.float64]]: ...
+    @property
+    def particle_groups(self) -> list[int]: ...
+    @property
+    def planning_time_ns(self) -> int: ...
+    @property
+    def roadmap_nodes(self) -> int: ...
+    @property
+    def valid_nodes(self) -> int: ...
+    @property
+    def edges_validated(self) -> int: ...
+    @property
+    def lazy_iterations(self) -> int: ...
+
+
+class DiversePrmPlanner:
+    """Persistent lazy PRM returning topologically distinct paths using VAMP AVX2."""
+
+    def __init__(self) -> None: ...
+    def set_distance_grid(
+        self,
+        distances: NDArray[np.float32],
+        origin: Sequence[float],
+        spacing: Sequence[float],
+        without_floor: NDArray[np.float32] | None = None,
+    ) -> None: ...
+    def remove_distance_grid(self) -> bool: ...
+    def has_distance_grid(self) -> bool: ...
+    def add_sphere(self, center: Sequence[float], radius: float) -> None: ...
+    def clear_environment(self) -> None: ...
+    def dimension(self) -> int: ...
+    @staticmethod
+    def default_joint_limits() -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+    def joint_limits(self) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+    def set_joint_limits(
+        self,
+        lower: NDArray[np.float64],
+        upper: NDArray[np.float64],
+    ) -> None: ...
+    def set_subgroup(
+        self,
+        active_indices: Sequence[int],
+        frozen_config: Sequence[float],
+        mimic_rules: Sequence[MimicRule] = ...,
+        periodic_active_indices: Sequence[int] = ...,
+        joint_weights: Sequence[float] = ...,
+        base_xy_indices: Sequence[int] = ...,
+    ) -> None: ...
+    def set_full_body(
+        self,
+        periodic_active_indices: Sequence[int] = ...,
+        joint_weights: Sequence[float] = ...,
+        base_xy_indices: Sequence[int] = ...,
+    ) -> None: ...
+    def reset_roadmap(self) -> None: ...
+    def validate(self, config: NDArray[np.float64]) -> bool: ...
+    def validate_batch(
+        self, configs: NDArray[np.float64], num_threads: int = 1
+    ) -> NDArray[np.bool_]: ...
+    def validate_edge(
+        self, a: NDArray[np.float64], b: NDArray[np.float64], resolution: int = 64
+    ) -> bool: ...
+    def plan_diverse(
+        self,
+        start: NDArray[np.float64],
+        goal: NDArray[np.float64],
+        config: DiversePrmConfig = ...,
+        home_config: NDArray[np.float64] | None = None,
+    ) -> DiversePlanResult: ...

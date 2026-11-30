@@ -25,6 +25,7 @@ find_package(pybind11 CONFIG REQUIRED)
 # libboost_system).  Every Boost we build against is >= 1.75.
 find_package(Boost REQUIRED COMPONENTS serialization filesystem)
 find_package(Eigen3 REQUIRED NO_MODULE)
+find_package(OpenMP QUIET)
 find_package(orocos_kdl QUIET)
 find_package(PkgConfig QUIET)
 if(PkgConfig_FOUND AND NOT orocos_kdl_FOUND)
@@ -158,6 +159,9 @@ target_link_libraries(_ompl_vamp PRIVATE
     Boost::filesystem
     ${CMAKE_DL_LIBS}   # for dlopen/dlsym in CompiledConstraint
 )
+if(OpenMP_CXX_FOUND)
+    target_link_libraries(_ompl_vamp PRIVATE OpenMP::OpenMP_CXX)
+endif()
 
 target_compile_options(_ompl_vamp PRIVATE
     ${AUTOLIFE_ARCH_FLAGS_LIST}
