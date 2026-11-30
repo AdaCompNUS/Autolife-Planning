@@ -169,8 +169,9 @@ NB_MODULE(_ompl_vamp, m) {
       .def_ro("lazy_iterations", &DiversePlanResult::lazy_iterations);
 
   nb::class_<DiversePrmPlanner>(m, "DiversePrmPlanner")
-      .def(nb::init<>(),
-           "Create a persistent lazy diverse PRM planner (Autolife, VAMP AVX2).")
+      .def(
+          nb::init<>(),
+          "Create a persistent lazy diverse PRM planner (Autolife, VAMP AVX2).")
       .def(
           "set_distance_grid",
           [](DiversePrmPlanner& planner, const Field& distances,

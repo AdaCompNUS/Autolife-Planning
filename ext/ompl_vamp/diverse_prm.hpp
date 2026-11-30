@@ -1,5 +1,6 @@
 /**
- * Persistent lazy PRM for diverse topologically distinct paths — VAMP AVX2 + OpenMP.
+ * Persistent lazy PRM for diverse topologically distinct paths — VAMP AVX2 +
+ * OpenMP.
  *
  * Operates directly on VAMP's compiled Autolife kinematics and collision checks
  * (``Robot::fkcc<kRake>``) against the scene ``DistanceGrid`` (including the
@@ -12,8 +13,8 @@
  *    VAMP configuration for every state and interpolated edge check.
  *  - Interpolates and measures periodic joints (e.g. Joint_Virtual_Theta) along
  *    the shortest arc in [-pi, pi].
- *  - Keeps one persistent roadmap across replans of an episode: each ESDF update
- *    revalidates all roadmap vertices in one parallel AVX2 sweep and lazily
+ *  - Keeps one persistent roadmap across replans of an episode: each ESDF
+ * update revalidates all roadmap vertices in one parallel AVX2 sweep and lazily
  *    validates edges on demand along A* candidate paths.
  *  - Extracts up to ``max_paths`` topologically distinct paths via Voss et al.
  *    (ICRA 2015) iterative path blocking, VAMP AVX2 shortcutting on the true
@@ -58,29 +59,44 @@ using PrmWaypoints =
 struct MimicRule {
   int follower_full_idx = 0;  ///< Full-body VAMP joint index of the follower.
   int leader_active_idx = 0;  ///< Active-DOF index of the leader joint.
-  float multiplier = 1.0f;    ///< Linear scale: q_follower = mult * q_leader + offset.
-  float offset = 0.0f;        ///< Constant offset.
+  float multiplier =
+      1.0f;  ///< Linear scale: q_follower = mult * q_leader + offset.
+  float offset = 0.0f;  ///< Constant offset.
 };
 
 struct DiversePrmConfig {
-  int num_samples = 2048;           ///< Target valid persistent roadmap vertices.
-  int k_neighbors = 24;             ///< k-NN degree per vertex in the roadmap.
-  int max_paths = 4;                ///< Maximum topologically distinct paths to return.
-  float min_frechet_xy = 0.45f;     ///< Minimum base-XY discrete Fréchet separation (m).
-  float min_frechet_body = 1.2f;    ///< Alternative weighted body Fréchet threshold (non-XY classes).
-  float block_radius = 0.75f;       ///< Initial Voss et al. blocking ball radius in XY (m).
-  float max_detour_ratio = 2.5f;    ///< Drop candidate if cost > max_detour_ratio * best cost.
-  int uvd_samples = 16;             ///< Samples along each path for Uniform Visibility Deformation.
-  int shortcut_passes = 3;          ///< Number of parallel AVX2 shortcutting passes per path.
-  int check_resolution = 64;        ///< VAMP edge validation density (checks per unit full distance).
-  int max_block_attempts = 6;      ///< Maximum blocked-search attempts per extra path slot.
-  int max_lazy_repairs = 120;       ///< Maximum lazy A* edge-repair iterations per query.
-  int num_threads = 4;              ///< OpenMP worker threads (1 = single-threaded).
-  uint64_t seed = 0;                ///< Deterministic RNG seed for roadmap sampling.
-  bool require_uvd_distinct = true; ///< Enforce UVD non-deformability against accepted paths.
-  int num_particles = 0;            ///< Number of diverse contact-free particle paths (0 = canonical only).
-  float clearance_margin = 0.14f;   ///< Target static ESDF clearance margin (m) for clearance-aware costs & shortcutting.
-  float clearance_weight = 0.8f;    ///< Clearance penalty weight on canonical paths (0 = pure shortest path).
+  int num_samples = 2048;  ///< Target valid persistent roadmap vertices.
+  int k_neighbors = 24;    ///< k-NN degree per vertex in the roadmap.
+  int max_paths = 4;       ///< Maximum topologically distinct paths to return.
+  float min_frechet_xy =
+      0.45f;  ///< Minimum base-XY discrete Fréchet separation (m).
+  float min_frechet_body =
+      1.2f;  ///< Alternative weighted body Fréchet threshold (non-XY classes).
+  float block_radius =
+      0.75f;  ///< Initial Voss et al. blocking ball radius in XY (m).
+  float max_detour_ratio =
+      2.5f;  ///< Drop candidate if cost > max_detour_ratio * best cost.
+  int uvd_samples =
+      16;  ///< Samples along each path for Uniform Visibility Deformation.
+  int shortcut_passes =
+      3;  ///< Number of parallel AVX2 shortcutting passes per path.
+  int check_resolution =
+      64;  ///< VAMP edge validation density (checks per unit full distance).
+  int max_block_attempts =
+      6;  ///< Maximum blocked-search attempts per extra path slot.
+  int max_lazy_repairs =
+      120;              ///< Maximum lazy A* edge-repair iterations per query.
+  int num_threads = 4;  ///< OpenMP worker threads (1 = single-threaded).
+  uint64_t seed = 0;    ///< Deterministic RNG seed for roadmap sampling.
+  bool require_uvd_distinct =
+      true;  ///< Enforce UVD non-deformability against accepted paths.
+  int num_particles = 0;  ///< Number of diverse contact-free particle paths (0
+                          ///< = canonical only).
+  float clearance_margin =
+      0.14f;  ///< Target static ESDF clearance margin (m) for clearance-aware
+              ///< costs & shortcutting.
+  float clearance_weight = 0.8f;  ///< Clearance penalty weight on canonical
+                                  ///< paths (0 = pure shortest path).
 };
 
 struct DiversePlanResult {
@@ -141,16 +157,14 @@ class DiversePrmPlanner {
     float_env_.distance_grids.emplace_back(std::move(grid));
     sync_env_();
 
-    const bool geom_changed =
-        !has_grid_box_ || grid_origin_ != origin || grid_spacing_ != spacing ||
-        grid_size_ != size;
+    const bool geom_changed = !has_grid_box_ || grid_origin_ != origin ||
+                              grid_spacing_ != spacing || grid_size_ != size;
     has_grid_box_ = true;
     grid_origin_ = origin;
     grid_spacing_ = spacing;
     grid_size_ = size;
     for (int a = 0; a < 3; ++a) {
-      grid_upper_[a] =
-          origin[a] + spacing[a] * static_cast<float>(size[a] - 1);
+      grid_upper_[a] = origin[a] + spacing[a] * static_cast<float>(size[a] - 1);
     }
 
     ++env_epoch_;
@@ -230,9 +244,8 @@ class DiversePrmPlanner {
             "set_joint_limits: finite bounds with lower < upper required.");
       }
     }
-    const bool changed =
-        !(lower.isApprox(joint_limits_.first, 0.0) &&
-          upper.isApprox(joint_limits_.second, 0.0));
+    const bool changed = !(lower.isApprox(joint_limits_.first, 0.0) &&
+                           upper.isApprox(joint_limits_.second, 0.0));
     joint_limits_ = {lower, upper};
     rebuild_active_bounds_();
     if (changed) roadmap_built_ = false;
@@ -308,11 +321,11 @@ class DiversePrmPlanner {
     for (const auto& rule : mimic_rules) {
       new_frozen[static_cast<std::size_t>(rule.follower_full_idx)] = 0.0f;
     }
-    const bool changed =
-        !is_subgroup_ || active_dim_ != new_dim ||
-        active_indices_ != active_indices || frozen_config_ != new_frozen ||
-        !rules_equal() || is_periodic_ != new_periodic ||
-        weights_ != new_weights || base_xy_ != base_xy_indices;
+    const bool changed = !is_subgroup_ || active_dim_ != new_dim ||
+                         active_indices_ != active_indices ||
+                         frozen_config_ != new_frozen || !rules_equal() ||
+                         is_periodic_ != new_periodic ||
+                         weights_ != new_weights || base_xy_ != base_xy_indices;
 
     is_subgroup_ = true;
     active_dim_ = new_dim;
@@ -373,7 +386,8 @@ class DiversePrmPlanner {
     check_dim_(config.size(), "validate: config");
     std::array<float, kDim> full{};
     std::vector<float> act(static_cast<std::size_t>(active_dim_));
-    for (int i = 0; i < active_dim_; ++i) act[i] = static_cast<float>(config[i]);
+    for (int i = 0; i < active_dim_; ++i)
+      act[i] = static_cast<float>(config[i]);
     expand_to_full_(act.data(), full.data());
     return validate_full_single_(full.data());
   }
@@ -440,9 +454,9 @@ class DiversePrmPlanner {
     for (int i = 0; i < active_dim_; ++i) {
       q_start[i] = wrap_if_periodic_(i, static_cast<float>(start[i]));
       q_goal[i] = wrap_if_periodic_(i, static_cast<float>(goal[i]));
-      q_home[i] = home_config
-                      ? wrap_if_periodic_(i, static_cast<float>((*home_config)[i]))
-                      : q_goal[i];
+      q_home[i] = home_config ? wrap_if_periodic_(
+                                    i, static_cast<float>((*home_config)[i]))
+                              : q_goal[i];
     }
 
     // Validate endpoints against current environment.
@@ -489,21 +503,21 @@ class DiversePrmPlanner {
     QueryLinks start_links = connect_query_point_(
         q_start.data(), cfg.k_neighbors, cfg.check_resolution, threads,
         edges_checked_this_query);
-    QueryLinks goal_links = connect_query_point_(
-        q_goal.data(), cfg.k_neighbors, cfg.check_resolution, threads,
-        edges_checked_this_query);
+    QueryLinks goal_links = connect_query_point_(q_goal.data(), cfg.k_neighbors,
+                                                 cfg.check_resolution, threads,
+                                                 edges_checked_this_query);
 
     // If either endpoint failed to attach to the roadmap (and no direct line),
     // inject focused bridge milestones around start, goal, and the corridor.
     if (!direct_valid && (start_links.empty() || goal_links.empty())) {
       add_bridge_samples_(q_start, q_goal, q_home, cfg, threads, 256);
       ensure_vertex_clearances_(threads);
-      start_links = connect_query_point_(
-          q_start.data(), cfg.k_neighbors + 8, cfg.check_resolution, threads,
-          edges_checked_this_query);
-      goal_links = connect_query_point_(
-          q_goal.data(), cfg.k_neighbors + 8, cfg.check_resolution, threads,
-          edges_checked_this_query);
+      start_links = connect_query_point_(q_start.data(), cfg.k_neighbors + 8,
+                                         cfg.check_resolution, threads,
+                                         edges_checked_this_query);
+      goal_links = connect_query_point_(q_goal.data(), cfg.k_neighbors + 8,
+                                        cfg.check_resolution, threads,
+                                        edges_checked_this_query);
     }
 
     // 2) Path 0: shortest clearance-aware valid path.
@@ -515,7 +529,8 @@ class DiversePrmPlanner {
 
     const float canon_clr_w = std::max(0.0f, cfg.clearance_weight);
     const float canon_clr_m = std::max(0.0f, cfg.clearance_margin);
-    const float canon_short_clr = (canon_clr_w > 0.0f) ? canon_clr_m * 0.85f : 0.0f;
+    const float canon_short_clr =
+        (canon_clr_w > 0.0f) ? canon_clr_m * 0.85f : 0.0f;
 
     PathVec p0;
     bool use_direct = direct_valid;
@@ -550,20 +565,20 @@ class DiversePrmPlanner {
     } else if (p0.empty()) {
       std::vector<uint8_t> no_vblock(vertex_valid_.size(), 0);
       std::vector<uint8_t> no_eblock(edges_.size(), 0);
-      bool ok = lazy_astar_(q_start, q_goal, start_links, goal_links, no_vblock,
-                            no_eblock, cfg, threads, p0,
-                            edges_checked_this_query, lazy_iters_this_query,
-                            canon_clr_w, canon_clr_m);
+      bool ok =
+          lazy_astar_(q_start, q_goal, start_links, goal_links, no_vblock,
+                      no_eblock, cfg, threads, p0, edges_checked_this_query,
+                      lazy_iters_this_query, canon_clr_w, canon_clr_m);
       if (!ok) {
         // One replenishment pass biased along the corridor + blocked frontier.
         add_bridge_samples_(q_start, q_goal, q_home, cfg, threads, 512);
         ensure_vertex_clearances_(threads);
-        start_links = connect_query_point_(
-            q_start.data(), cfg.k_neighbors + 12, cfg.check_resolution, threads,
-            edges_checked_this_query);
-        goal_links = connect_query_point_(
-            q_goal.data(), cfg.k_neighbors + 12, cfg.check_resolution, threads,
-            edges_checked_this_query);
+        start_links = connect_query_point_(q_start.data(), cfg.k_neighbors + 12,
+                                           cfg.check_resolution, threads,
+                                           edges_checked_this_query);
+        goal_links = connect_query_point_(q_goal.data(), cfg.k_neighbors + 12,
+                                          cfg.check_resolution, threads,
+                                          edges_checked_this_query);
         no_vblock.assign(vertex_valid_.size(), 0);
         no_eblock.assign(edges_.size(), 0);
         ok = lazy_astar_(q_start, q_goal, start_links, goal_links, no_vblock,
@@ -604,7 +619,8 @@ class DiversePrmPlanner {
         const std::size_t m = pts.size();
         for (std::size_t i = 0; i < m; ++i) {
           const float frac =
-              (m > 1) ? static_cast<float>(i) / static_cast<float>(m - 1) : 0.5f;
+              (m > 1) ? static_cast<float>(i) / static_cast<float>(m - 1)
+                      : 0.5f;
           if (frac < f_lo - 1e-4f || frac > f_hi + 1e-4f) continue;
           const float ds = std::hypot(pts[i][0] - q_start[base_xy_[0]],
                                       pts[i][1] - q_start[base_xy_[1]]);
@@ -618,39 +634,41 @@ class DiversePrmPlanner {
       // Pin a narrow cluster of blocking balls around the point on `path` that
       // sits farthest from `other_xy` (its passage bottleneck / bifurcation
       // apex), leaving shared entrance/exit hallways open.
-      auto pin_passage_balls = [&](const std::vector<std::array<float, 2>>& p_xy,
-                                   const std::vector<std::array<float, 2>>& ref_xy,
-                                   float radius, std::vector<Ball>& dst) {
-        const std::size_t m = p_xy.size();
-        std::size_t best_i = m / 2;
-        float best_d2 = -1.0f;
-        for (std::size_t i = 2; i + 2 < m; ++i) {
-          const float ds = std::hypot(p_xy[i][0] - q_start[base_xy_[0]],
-                                      p_xy[i][1] - q_start[base_xy_[1]]);
-          const float dg = std::hypot(p_xy[i][0] - q_goal[base_xy_[0]],
-                                      p_xy[i][1] - q_goal[base_xy_[1]]);
-          if (std::min(ds, dg) <= end_clear + 0.20f) continue;
-          float min_ref2 = std::numeric_limits<float>::infinity();
-          for (const auto& rp : ref_xy) {
-            const float dx = p_xy[i][0] - rp[0];
-            const float dy = p_xy[i][1] - rp[1];
-            min_ref2 = std::min(min_ref2, dx * dx + dy * dy);
-          }
-          if (min_ref2 > best_d2) {
-            best_d2 = min_ref2;
-            best_i = i;
-          }
-        }
-        for (int delta : {-1, 0, 1}) {
-          const int idx = std::clamp(static_cast<int>(best_i) + delta, 1,
-                                     static_cast<int>(m) - 2);
-          dst.push_back({p_xy[static_cast<std::size_t>(idx)][0],
-                         p_xy[static_cast<std::size_t>(idx)][1], radius});
-        }
-      };
+      auto pin_passage_balls =
+          [&](const std::vector<std::array<float, 2>>& p_xy,
+              const std::vector<std::array<float, 2>>& ref_xy, float radius,
+              std::vector<Ball>& dst) {
+            const std::size_t m = p_xy.size();
+            std::size_t best_i = m / 2;
+            float best_d2 = -1.0f;
+            for (std::size_t i = 2; i + 2 < m; ++i) {
+              const float ds = std::hypot(p_xy[i][0] - q_start[base_xy_[0]],
+                                          p_xy[i][1] - q_start[base_xy_[1]]);
+              const float dg = std::hypot(p_xy[i][0] - q_goal[base_xy_[0]],
+                                          p_xy[i][1] - q_goal[base_xy_[1]]);
+              if (std::min(ds, dg) <= end_clear + 0.20f) continue;
+              float min_ref2 = std::numeric_limits<float>::infinity();
+              for (const auto& rp : ref_xy) {
+                const float dx = p_xy[i][0] - rp[0];
+                const float dy = p_xy[i][1] - rp[1];
+                min_ref2 = std::min(min_ref2, dx * dx + dy * dy);
+              }
+              if (min_ref2 > best_d2) {
+                best_d2 = min_ref2;
+                best_i = i;
+              }
+            }
+            for (int delta : {-1, 0, 1}) {
+              const int idx = std::clamp(static_cast<int>(best_i) + delta, 1,
+                                         static_cast<int>(m) - 2);
+              dst.push_back({p_xy[static_cast<std::size_t>(idx)][0],
+                             p_xy[static_cast<std::size_t>(idx)][1], radius});
+            }
+          };
 
-      // Helper to run one blocked lazy A* + homotopy-preserving shortcut + UVD check.
-      // Returns: 1 = accepted new class, 0 = collapsed (cand_raw filled), -1 = disconnected/too long.
+      // Helper to run one blocked lazy A* + homotopy-preserving shortcut + UVD
+      // check. Returns: 1 = accepted new class, 0 = collapsed (cand_raw
+      // filled), -1 = disconnected/too long.
       auto try_blocked_search = [&](const std::vector<Ball>& raw_balls,
                                     PathVec& out_cand_raw,
                                     int& collapsed_idx) -> int {
@@ -660,8 +678,8 @@ class DiversePrmPlanner {
         for (const auto& b : raw_balls) {
           const float ds = std::hypot(b.x - q_start[base_xy_[0]],
                                       b.y - q_start[base_xy_[1]]);
-          const float dg = std::hypot(b.x - q_goal[base_xy_[0]],
-                                      b.y - q_goal[base_xy_[1]]);
+          const float dg =
+              std::hypot(b.x - q_goal[base_xy_[0]], b.y - q_goal[base_xy_[1]]);
           const float max_r = std::min(ds, dg) - end_clear;
           if (max_r >= 0.20f) {
             active_balls.push_back({b.x, b.y, std::min(b.r, max_r)});
@@ -714,9 +732,9 @@ class DiversePrmPlanner {
           const float* qv = vertex_ptr_(static_cast<std::size_t>(sl.node));
           bool hit = false;
           for (const auto& b : active_balls) {
-            if (point_segment_dist_sq_2d_(
-                    b.x, b.y, q_start[base_xy_[0]], q_start[base_xy_[1]],
-                    qv[base_xy_[0]], qv[base_xy_[1]]) < b.r * b.r) {
+            if (point_segment_dist_sq_2d_(b.x, b.y, q_start[base_xy_[0]],
+                                          q_start[base_xy_[1]], qv[base_xy_[0]],
+                                          qv[base_xy_[1]]) < b.r * b.r) {
               hit = true;
               break;
             }
@@ -730,9 +748,9 @@ class DiversePrmPlanner {
           const float* qu = vertex_ptr_(static_cast<std::size_t>(gl.node));
           bool hit = false;
           for (const auto& b : active_balls) {
-            if (point_segment_dist_sq_2d_(
-                    b.x, b.y, qu[base_xy_[0]], qu[base_xy_[1]],
-                    q_goal[base_xy_[0]], q_goal[base_xy_[1]]) < b.r * b.r) {
+            if (point_segment_dist_sq_2d_(b.x, b.y, qu[base_xy_[0]],
+                                          qu[base_xy_[1]], q_goal[base_xy_[0]],
+                                          q_goal[base_xy_[1]]) < b.r * b.r) {
               hit = true;
               break;
             }
@@ -750,8 +768,8 @@ class DiversePrmPlanner {
         if (!ok) return -1;
 
         out_cand_raw = cand;
-        shortcut_path_(cand, cfg.shortcut_passes, cfg.check_resolution,
-                       threads, edges_checked_this_query,
+        shortcut_path_(cand, cfg.shortcut_passes, cfg.check_resolution, threads,
+                       edges_checked_this_query,
                        /*preserve_homotopy=*/true, canon_short_clr);
         clean_path_endpoints_(cand, q_start, q_goal);
 
@@ -789,9 +807,9 @@ class DiversePrmPlanner {
       };
 
       std::vector<Ball> pinned_balls;
-      // Probe windows along p0 when searching for the first bifurcation (slot 1):
-      // localized windows keep shared entrance/exit hallways open (e.g. AP-2),
-      // while wider windows cover wide open-space obstacles.
+      // Probe windows along p0 when searching for the first bifurcation (slot
+      // 1): localized windows keep shared entrance/exit hallways open (e.g.
+      // AP-2), while wider windows cover wide open-space obstacles.
       const std::array<std::array<float, 3>, 6> p0_probes = {{
           {0.40f, 0.60f, 1.00f},
           {0.28f, 0.44f, 1.05f},
@@ -819,7 +837,8 @@ class DiversePrmPlanner {
             int collapsed = -1;
             const int status = try_blocked_search(balls, cand_raw, collapsed);
             if (status == 1) {
-              // Pin both p0 and p1 at their respective points farthest from each other.
+              // Pin both p0 and p1 at their respective points farthest from
+              // each other.
               pin_passage_balls(accepted_xy_samples[0], accepted_xy_samples[1],
                                 cfg.block_radius, pinned_balls);
               pin_passage_balls(accepted_xy_samples[1], accepted_xy_samples[0],
@@ -899,7 +918,8 @@ class DiversePrmPlanner {
       sorted_paths.push_back(accepted_paths[idx]);
       sorted_costs.push_back(accepted_costs[idx]);
       sorted_xy.push_back(accepted_xy_samples[idx]);
-      res.paths.push_back(to_eigen_waypoints_(accepted_paths[idx], start, goal));
+      res.paths.push_back(
+          to_eigen_waypoints_(accepted_paths[idx], start, goal));
       res.path_costs.push_back(accepted_costs[idx]);
     }
 
@@ -1016,8 +1036,10 @@ class DiversePrmPlanner {
 
   /// Fast angle difference when a and b are already in [-pi, pi].
   static inline float wrap_diff_(float d) noexcept {
-    if (d > kPi) d -= kTwoPi;
-    else if (d < -kPi) d += kTwoPi;
+    if (d > kPi)
+      d -= kTwoPi;
+    else if (d < -kPi)
+      d += kTwoPi;
     return d;
   }
 
@@ -1069,7 +1091,8 @@ class DiversePrmPlanner {
   void expand_to_full_(const float* active, float* full) const noexcept {
     if (is_subgroup_) {
       for (std::size_t d = 0; d < kDim; ++d) full[d] = frozen_config_[d];
-      for (int i = 0; i < active_dim_; ++i) full[active_indices_[i]] = active[i];
+      for (int i = 0; i < active_dim_; ++i)
+        full[active_indices_[i]] = active[i];
       for (const auto& m : mimic_rules_) {
         full[m.follower_full_idx] =
             m.multiplier * active[m.leader_active_idx] + m.offset;
@@ -1098,7 +1121,8 @@ class DiversePrmPlanner {
     const int use_threads = (n_blocks >= 4) ? std::max(1, num_threads) : 1;
 
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 4) num_threads(use_threads) if (use_threads > 1)
+#pragma omp parallel for schedule(dynamic, 4) \
+    num_threads(use_threads) if (use_threads > 1)
 #endif
     for (std::size_t b = 0; b < n_blocks; ++b) {
       const std::size_t i0 = b * kRake;
@@ -1107,9 +1131,9 @@ class DiversePrmPlanner {
       std::array<std::array<float, kDim>, kRake> fulls{};
 
       for (std::size_t lane = 0; lane < chunk; ++lane) {
-        expand_to_full_(active_flat + (i0 + lane) *
-                                          static_cast<std::size_t>(active_dim_),
-                        fulls[lane].data());
+        expand_to_full_(
+            active_flat + (i0 + lane) * static_cast<std::size_t>(active_dim_),
+            fulls[lane].data());
       }
       for (std::size_t lane = chunk; lane < kRake; ++lane) {
         fulls[lane] = fulls[0];
@@ -1160,14 +1184,14 @@ class DiversePrmPlanner {
     } else {
       for (int i = 0; i < active_dim_; ++i) {
         diff_full[static_cast<std::size_t>(i)] =
-            is_periodic_[static_cast<std::size_t>(i)]
-                ? wrap_angle_(b[i] - a[i])
-                : (b[i] - a[i]);
+            is_periodic_[static_cast<std::size_t>(i)] ? wrap_angle_(b[i] - a[i])
+                                                      : (b[i] - a[i]);
       }
     }
 
     float dist_sq = 0.0f;
-    for (std::size_t d = 0; d < kDim; ++d) dist_sq += diff_full[d] * diff_full[d];
+    for (std::size_t d = 0; d < kDim; ++d)
+      dist_sq += diff_full[d] * diff_full[d];
     const float full_dist = std::sqrt(dist_sq);
     if (full_dist <= 1e-8f) return validate_full_single_(start_full.data());
 
@@ -1179,10 +1203,10 @@ class DiversePrmPlanner {
                  vamp::FloatVector<kRake>(diff_full[d]) * percents;
     }
 
-    const std::size_t n = static_cast<std::size_t>(std::max(
-        std::ceil(full_dist / static_cast<float>(kRake) *
-                  static_cast<float>(resolution)),
-        1.0f));
+    const std::size_t n = static_cast<std::size_t>(
+        std::max(std::ceil(full_dist / static_cast<float>(kRake) *
+                           static_cast<float>(resolution)),
+                 1.0f));
     bool valid = env_.attachments
                      ? Robot::template fkcc_attach<kRake>(env_, block)
                      : Robot::template fkcc<kRake>(env_, block);
@@ -1198,9 +1222,8 @@ class DiversePrmPlanner {
       for (std::size_t d = 0; d < kDim; ++d) {
         block[d] = block[d] - backstep[d];
       }
-      valid = env_.attachments
-                  ? Robot::template fkcc_attach<kRake>(env_, block)
-                  : Robot::template fkcc<kRake>(env_, block);
+      valid = env_.attachments ? Robot::template fkcc_attach<kRake>(env_, block)
+                               : Robot::template fkcc<kRake>(env_, block);
       if (!valid) return false;
     }
     return true;
@@ -1304,15 +1327,17 @@ class DiversePrmPlanner {
     const std::size_t n_blocks = (m + kRake - 1) / kRake;
     const int use_threads = (threads > 1 && m >= 32) ? threads : 1;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(use_threads) if (use_threads > 1)
+#pragma omp parallel for schedule(static) \
+    num_threads(use_threads) if (use_threads > 1)
 #endif
     for (std::size_t blk = 0; blk < n_blocks; ++blk) {
       const std::size_t i0 = blk * kRake;
       const int chunk = static_cast<int>(std::min(kRake, m - i0));
       std::array<float, kDim * kRake> fulls{};
       for (int l = 0; l < chunk; ++l) {
-        expand_to_full_(vertex_ptr_(valid_ids[i0 + static_cast<std::size_t>(l)]),
-                        fulls.data() + static_cast<std::size_t>(l) * kDim);
+        expand_to_full_(
+            vertex_ptr_(valid_ids[i0 + static_cast<std::size_t>(l)]),
+            fulls.data() + static_cast<std::size_t>(l) * kDim);
       }
       std::array<float, kRake> clrs{};
       eval_clearance_block_(fulls.data(), chunk, clrs.data());
@@ -1331,7 +1356,8 @@ class DiversePrmPlanner {
     return 1.0f + weight * deficit * deficit;
   }
 
-  inline float weighted_dist_sq_(const float* a, const float* b) const noexcept {
+  inline float weighted_dist_sq_(const float* a,
+                                 const float* b) const noexcept {
     float sum = 0.0f;
     const int dim = active_dim_;
     const float* w = weights_.data();
@@ -1349,9 +1375,11 @@ class DiversePrmPlanner {
     return std::sqrt(weighted_dist_sq_(a, b));
   }
 
-  /// Distance in base XY + non-periodic upper-body joints (excludes base heading
-  /// theta so spatially adjacent narrow-aisle nodes connect regardless of heading).
-  inline float xy_posture_dist_sq_(const float* a, const float* b) const noexcept {
+  /// Distance in base XY + non-periodic upper-body joints (excludes base
+  /// heading theta so spatially adjacent narrow-aisle nodes connect regardless
+  /// of heading).
+  inline float xy_posture_dist_sq_(const float* a,
+                                   const float* b) const noexcept {
     float sum = 0.0f;
     const int dim = active_dim_;
     const float* w = weights_.data();
@@ -1408,7 +1436,8 @@ class DiversePrmPlanner {
     return vertices_.data() + idx * static_cast<std::size_t>(active_dim_);
   }
 
-  /// Effective base XY sampling box (intersection of joint limits and ESDF box).
+  /// Effective base XY sampling box (intersection of joint limits and ESDF
+  /// box).
   void sampling_xy_box_(float& xlo, float& xhi, float& ylo,
                         float& yhi) const noexcept {
     xlo = active_lo_[static_cast<std::size_t>(base_xy_[0])];
@@ -1432,9 +1461,11 @@ class DiversePrmPlanner {
     }
   }
 
-  /// Find active index corresponding to a full-body joint index (-1 if inactive).
+  /// Find active index corresponding to a full-body joint index (-1 if
+  /// inactive).
   int active_index_of_full_(int full_j) const noexcept {
-    if (!is_subgroup_) return (full_j >= 0 && full_j < active_dim_) ? full_j : -1;
+    if (!is_subgroup_)
+      return (full_j >= 0 && full_j < active_dim_) ? full_j : -1;
     for (int i = 0; i < active_dim_; ++i) {
       if (active_indices_[i] == full_j) return i;
     }
@@ -1444,9 +1475,9 @@ class DiversePrmPlanner {
   /// Generate a stratified batch of candidate active configurations.
   void generate_candidates_(int count, const std::vector<float>& q_start,
                             const std::vector<float>& q_goal,
-                            const std::vector<float>& q_home,
-                            bool bridge_mode, uint32_t& halton_cursor,
-                            Rng& rng, std::vector<float>& out) const {
+                            const std::vector<float>& q_home, bool bridge_mode,
+                            uint32_t& halton_cursor, Rng& rng,
+                            std::vector<float>& out) const {
     out.resize(static_cast<std::size_t>(count) *
                static_cast<std::size_t>(active_dim_));
     float xlo, xhi, ylo, yhi;
@@ -1460,12 +1491,12 @@ class DiversePrmPlanner {
     const float sx = q_start[base_xy_[0]], sy = q_start[base_xy_[1]];
     const float gx = q_goal[base_xy_[0]], gy = q_goal[base_xy_[1]];
     const float cx = 0.5f * (sx + gx), cy = 0.5f * (sy + gy);
-    const float half_span = std::max(1.5f, 0.75f * std::hypot(gx - sx, gy - sy));
+    const float half_span =
+        std::max(1.5f, 0.75f * std::hypot(gx - sx, gy - sy));
 
     for (int i = 0; i < count; ++i) {
-      float* q =
-          out.data() + static_cast<std::size_t>(i) *
-                           static_cast<std::size_t>(active_dim_);
+      float* q = out.data() + static_cast<std::size_t>(i) *
+                                  static_cast<std::size_t>(active_dim_);
       const float mode = rng.uniform01();
 
       if (bridge_mode) {
@@ -1556,9 +1587,11 @@ class DiversePrmPlanner {
         if (idx_theta >= 0) {
           const float tm = rng.uniform01();
           if (tm < 0.25f) {
-            q[idx_theta] = wrap_angle_(q_start[idx_theta] + 0.35f * rng.normal());
+            q[idx_theta] =
+                wrap_angle_(q_start[idx_theta] + 0.35f * rng.normal());
           } else if (tm < 0.45f) {
-            q[idx_theta] = wrap_angle_(q_goal[idx_theta] + 0.35f * rng.normal());
+            q[idx_theta] =
+                wrap_angle_(q_goal[idx_theta] + 0.35f * rng.normal());
           } else if (tm < 0.60f) {
             const float hdg = std::atan2(gy - sy, gx - sx);
             q[idx_theta] = wrap_angle_(hdg + 0.35f * rng.normal());
@@ -1567,7 +1600,8 @@ class DiversePrmPlanner {
           }
         }
       } else if (mode < 0.85f) {
-        // Corridor-focused samples (dense around start, goal, and bounding ellipse).
+        // Corridor-focused samples (dense around start, goal, and bounding
+        // ellipse).
         const float alpha = rng.uniform01();
         interpolate_active_(q_start.data(), q_goal.data(), alpha, q);
         for (int j = 0; j < active_dim_; ++j)
@@ -1602,27 +1636,27 @@ class DiversePrmPlanner {
   void append_endpoint_retraction_(const std::vector<float>& q_end,
                                    const std::vector<float>& q_home,
                                    std::vector<float>& out) const {
-    const int idx_theta =
-        (active_dim_ > 2 && is_periodic_[2]) ? 2 : -1;
-    const float xlo = has_grid_box_
-                          ? std::max(active_lo_[base_xy_[0]], grid_origin_[0] + 0.05f)
-                          : active_lo_[base_xy_[0]];
-    const float xhi = has_grid_box_
-                          ? std::min(active_hi_[base_xy_[0]], grid_upper_[0] - 0.05f)
-                          : active_hi_[base_xy_[0]];
-    const float ylo = has_grid_box_
-                          ? std::max(active_lo_[base_xy_[1]], grid_origin_[1] + 0.05f)
-                          : active_lo_[base_xy_[1]];
-    const float yhi = has_grid_box_
-                          ? std::min(active_hi_[base_xy_[1]], grid_upper_[1] - 0.05f)
-                          : active_hi_[base_xy_[1]];
+    const int idx_theta = (active_dim_ > 2 && is_periodic_[2]) ? 2 : -1;
+    const float xlo = has_grid_box_ ? std::max(active_lo_[base_xy_[0]],
+                                               grid_origin_[0] + 0.05f)
+                                    : active_lo_[base_xy_[0]];
+    const float xhi = has_grid_box_ ? std::min(active_hi_[base_xy_[0]],
+                                               grid_upper_[0] - 0.05f)
+                                    : active_hi_[base_xy_[0]];
+    const float ylo = has_grid_box_ ? std::max(active_lo_[base_xy_[1]],
+                                               grid_origin_[1] + 0.05f)
+                                    : active_lo_[base_xy_[1]];
+    const float yhi = has_grid_box_ ? std::min(active_hi_[base_xy_[1]],
+                                               grid_upper_[1] - 0.05f)
+                                    : active_hi_[base_xy_[1]];
 
     auto push_cfg = [&](const std::vector<float>& q) {
       out.insert(out.end(), q.begin(), q.end());
     };
 
     std::vector<float> q(static_cast<std::size_t>(active_dim_));
-    // 1) Pure in-place posture blend toward home (retracts arms off tables/counters).
+    // 1) Pure in-place posture blend toward home (retracts arms off
+    // tables/counters).
     for (float alpha : {0.20f, 0.40f, 0.60f, 0.80f, 1.00f}) {
       interpolate_active_(q_end.data(), q_home.data(), alpha, q.data());
       q[base_xy_[0]] = q_end[base_xy_[0]];
@@ -1640,13 +1674,16 @@ class DiversePrmPlanner {
         push_cfg(q);
       }
     }
-    // 3) Local base back-off ring around q_end (starting straight backward -theta).
+    // 3) Local base back-off ring around q_end (starting straight backward
+    // -theta).
     const float base_th = (idx_theta >= 0) ? q_end[idx_theta] : 0.0f;
     for (float dist : {0.15f, 0.35f, 0.60f, 0.90f}) {
       for (int k = 0; k < 8; ++k) {
         const float ang = base_th + kPi + static_cast<float>(k) * (kPi * 0.25f);
-        const float nx = std::clamp(q_end[base_xy_[0]] + dist * std::cos(ang), xlo, xhi);
-        const float ny = std::clamp(q_end[base_xy_[1]] + dist * std::sin(ang), ylo, yhi);
+        const float nx =
+            std::clamp(q_end[base_xy_[0]] + dist * std::cos(ang), xlo, xhi);
+        const float ny =
+            std::clamp(q_end[base_xy_[1]] + dist * std::sin(ang), ylo, yhi);
         for (float alpha : {0.50f, 1.00f}) {
           interpolate_active_(q_end.data(), q_home.data(), alpha, q.data());
           q[base_xy_[0]] = nx;
@@ -1674,13 +1711,15 @@ class DiversePrmPlanner {
     vertex_valid_.reserve(static_cast<std::size_t>(target_n));
 
     // Seed deterministic arm-retraction & local base-backoff milestones around
-    // start and goal so reaching/grasping postures (e.g. counters/tables/cabinets)
-    // detach cleanly into the transit roadmap before moving the base.
+    // start and goal so reaching/grasping postures (e.g.
+    // counters/tables/cabinets) detach cleanly into the transit roadmap before
+    // moving the base.
     {
       std::vector<float> retr;
       append_endpoint_retraction_(q_start, q_home, retr);
       append_endpoint_retraction_(q_goal, q_home, retr);
-      const std::size_t nr = retr.size() / static_cast<std::size_t>(active_dim_);
+      const std::size_t nr =
+          retr.size() / static_cast<std::size_t>(active_dim_);
       if (nr > 0) {
         std::vector<uint8_t> rok(nr, 0);
         validate_active_batch_(retr.data(), nr, rok.data(), threads);
@@ -1712,8 +1751,8 @@ class DiversePrmPlanner {
            i < draw && static_cast<int>(vertex_valid_.size()) < target_n; ++i) {
         if (!ok[static_cast<std::size_t>(i)]) continue;
         const float* src =
-            cands.data() + static_cast<std::size_t>(i) *
-                               static_cast<std::size_t>(active_dim_);
+            cands.data() +
+            static_cast<std::size_t>(i) * static_cast<std::size_t>(active_dim_);
         vertices_.insert(vertices_.end(), src, src + active_dim_);
         vertex_valid_.push_back(1);
       }
@@ -1764,7 +1803,8 @@ class DiversePrmPlanner {
       std::vector<float> retr;
       append_endpoint_retraction_(q_start, q_home, retr);
       append_endpoint_retraction_(q_goal, q_home, retr);
-      const std::size_t nr = retr.size() / static_cast<std::size_t>(active_dim_);
+      const std::size_t nr =
+          retr.size() / static_cast<std::size_t>(active_dim_);
       if (nr > 0) {
         std::vector<uint8_t> rok(nr, 0);
         validate_active_batch_(retr.data(), nr, rok.data(), threads);
@@ -1790,8 +1830,8 @@ class DiversePrmPlanner {
       for (int i = 0; i < draw && added < target_new; ++i) {
         if (!ok[static_cast<std::size_t>(i)]) continue;
         const float* src =
-            cands.data() + static_cast<std::size_t>(i) *
-                               static_cast<std::size_t>(active_dim_);
+            cands.data() +
+            static_cast<std::size_t>(i) * static_cast<std::size_t>(active_dim_);
         vertices_.insert(vertices_.end(), src, src + active_dim_);
         vertex_valid_.push_back(1);
         ++added;
@@ -1809,7 +1849,8 @@ class DiversePrmPlanner {
         static_cast<std::size_t>(added));
 
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(threads) if (threads > 1 && added >= 16)
+#pragma omp parallel for schedule(static) \
+    num_threads(threads) if (threads > 1 && added >= 16)
 #endif
     for (int idx = 0; idx < added; ++idx) {
       const int u = old_n + idx;
@@ -1818,7 +1859,8 @@ class DiversePrmPlanner {
       top.reserve(static_cast<std::size_t>(new_n));
       for (int v = 0; v < new_n; ++v) {
         if (v == u || !vertex_valid_[static_cast<std::size_t>(v)]) continue;
-        top.emplace_back(weighted_dist_sq_(qu, vertex_ptr_(static_cast<std::size_t>(v))), v);
+        top.emplace_back(
+            weighted_dist_sq_(qu, vertex_ptr_(static_cast<std::size_t>(v))), v);
       }
       if (static_cast<int>(top.size()) > k) {
         std::nth_element(top.begin(), top.begin() + k, top.end());
@@ -1861,30 +1903,38 @@ class DiversePrmPlanner {
         static_cast<std::size_t>(n));
 
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(threads) if (threads > 1 && n >= 64)
+#pragma omp parallel for schedule(static) \
+    num_threads(threads) if (threads > 1 && n >= 64)
 #endif
     for (int u = 0; u < n; ++u) {
       const float* qu = vertex_ptr_(static_cast<std::size_t>(u));
-      std::vector<std::pair<float, int>> full_list(static_cast<std::size_t>(n - 1));
-      std::vector<std::pair<float, int>> xy_list(static_cast<std::size_t>(n - 1));
+      std::vector<std::pair<float, int>> full_list(
+          static_cast<std::size_t>(n - 1));
+      std::vector<std::pair<float, int>> xy_list(
+          static_cast<std::size_t>(n - 1));
       int pos = 0;
       for (int v = 0; v < n; ++v) {
         if (v == u) continue;
         const float* qv = vertex_ptr_(static_cast<std::size_t>(v));
-        full_list[static_cast<std::size_t>(pos)] = {weighted_dist_sq_(qu, qv), v};
-        xy_list[static_cast<std::size_t>(pos)] = {xy_posture_dist_sq_(qu, qv), v};
+        full_list[static_cast<std::size_t>(pos)] = {weighted_dist_sq_(qu, qv),
+                                                    v};
+        xy_list[static_cast<std::size_t>(pos)] = {xy_posture_dist_sq_(qu, qv),
+                                                  v};
         ++pos;
       }
-      std::nth_element(full_list.begin(), full_list.begin() + k_full, full_list.end());
+      std::nth_element(full_list.begin(), full_list.begin() + k_full,
+                       full_list.end());
       full_list.resize(static_cast<std::size_t>(k_full));
       std::nth_element(xy_list.begin(), xy_list.begin() + k_xy, xy_list.end());
       xy_list.resize(static_cast<std::size_t>(k_xy));
 
       auto& out = knn[static_cast<std::size_t>(u)];
       out.reserve(static_cast<std::size_t>(k_full + k_xy));
-      for (const auto& kv : full_list) out.emplace_back(std::sqrt(kv.first), kv.second);
+      for (const auto& kv : full_list)
+        out.emplace_back(std::sqrt(kv.first), kv.second);
       for (const auto& kv : xy_list) {
-        const float d = weighted_dist_(qu, vertex_ptr_(static_cast<std::size_t>(kv.second)));
+        const float d = weighted_dist_(
+            qu, vertex_ptr_(static_cast<std::size_t>(kv.second)));
         out.emplace_back(d, kv.second);
       }
     }
@@ -1895,7 +1945,8 @@ class DiversePrmPlanner {
       float d;
     };
     std::vector<PairEdge> raw;
-    raw.reserve(static_cast<std::size_t>(n) * static_cast<std::size_t>(k_full + k_xy));
+    raw.reserve(static_cast<std::size_t>(n) *
+                static_cast<std::size_t>(k_full + k_xy));
     for (int u = 0; u < n; ++u) {
       for (const auto& [d, v] : knn[static_cast<std::size_t>(u)]) {
         raw.push_back({std::min(u, v), std::max(u, v), d});
@@ -1913,15 +1964,13 @@ class DiversePrmPlanner {
       prev_v = pe.v;
       const int eid = static_cast<int>(edges_.size());
       edges_.push_back(Edge{pe.u, pe.v, pe.d, 0, 0});
-      adj_[static_cast<std::size_t>(pe.u)].push_back(
-          AdjEntry{pe.v, eid, pe.d});
-      adj_[static_cast<std::size_t>(pe.v)].push_back(
-          AdjEntry{pe.u, eid, pe.d});
+      adj_[static_cast<std::size_t>(pe.u)].push_back(AdjEntry{pe.v, eid, pe.d});
+      adj_[static_cast<std::size_t>(pe.v)].push_back(AdjEntry{pe.u, eid, pe.d});
     }
   }
 
-  /// Connect a query configuration (start or goal) to its K nearest valid roadmap
-  /// milestones, validating those edges in parallel with AVX2.
+  /// Connect a query configuration (start or goal) to its K nearest valid
+  /// roadmap milestones, validating those edges in parallel with AVX2.
   auto connect_query_point_(const float* q, int k_conn, int resolution,
                             int threads, int& edges_checked) const
       -> QueryLinks {
@@ -1938,7 +1987,8 @@ class DiversePrmPlanner {
     }
     if (cands.empty()) return {};
     const int m_full = std::min(k_conn, static_cast<int>(cands.size()));
-    const int m_xy = std::min(std::max(8, k_conn / 2), static_cast<int>(xy_cands.size()));
+    const int m_xy =
+        std::min(std::max(8, k_conn / 2), static_cast<int>(xy_cands.size()));
     std::nth_element(cands.begin(), cands.begin() + m_full, cands.end());
     cands.resize(static_cast<std::size_t>(m_full));
     std::nth_element(xy_cands.begin(), xy_cands.begin() + m_xy, xy_cands.end());
@@ -1946,11 +1996,15 @@ class DiversePrmPlanner {
     for (const auto& [_, idx] : xy_cands) {
       bool dup = false;
       for (const auto& [__, existing] : cands) {
-        if (existing == idx) { dup = true; break; }
+        if (existing == idx) {
+          dup = true;
+          break;
+        }
       }
       if (!dup) {
         cands.emplace_back(
-            weighted_dist_sq_(q, vertex_ptr_(static_cast<std::size_t>(idx))), idx);
+            weighted_dist_sq_(q, vertex_ptr_(static_cast<std::size_t>(idx))),
+            idx);
       }
     }
     std::sort(cands.begin(), cands.end());
@@ -1966,7 +2020,8 @@ class DiversePrmPlanner {
       const int cnt = i1 - i0;
       std::vector<uint8_t> ok(static_cast<std::size_t>(cnt), 0);
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 1) num_threads(threads) if (threads > 1 && cnt >= 4)
+#pragma omp parallel for schedule(dynamic, 1) \
+    num_threads(threads) if (threads > 1 && cnt >= 4)
 #endif
       for (int j = 0; j < cnt; ++j) {
         ok[static_cast<std::size_t>(j)] =
@@ -1994,14 +2049,13 @@ class DiversePrmPlanner {
                    const std::vector<uint8_t>& e_blocked,
                    const DiversePrmConfig& cfg, int threads,
                    std::vector<std::vector<float>>& out_path,
-                   int& edges_checked, int& lazy_iters,
-                   float clr_weight = 0.0f,
-                   float clr_margin = 0.14f,
-                   int max_repairs_override = -1) -> bool {
-    const int repair_budget =
-        (max_repairs_override > 0) ? max_repairs_override : cfg.max_lazy_repairs;
-    const bool use_clr = (clr_weight > 0.0f &&
-                          vertex_clearance_.size() == vertex_valid_.size());
+                   int& edges_checked, int& lazy_iters, float clr_weight = 0.0f,
+                   float clr_margin = 0.14f, int max_repairs_override = -1)
+      -> bool {
+    const int repair_budget = (max_repairs_override > 0) ? max_repairs_override
+                                                         : cfg.max_lazy_repairs;
+    const bool use_clr =
+        (clr_weight > 0.0f && vertex_clearance_.size() == vertex_valid_.size());
     const int n = static_cast<int>(vertex_valid_.size());
     const int start_id = n;
     const int goal_id = n + 1;
@@ -2018,9 +2072,8 @@ class DiversePrmPlanner {
     std::vector<float> h(static_cast<std::size_t>(total_nodes), 0.0f);
     for (int i = 0; i < n; ++i) {
       if (vertex_valid_[static_cast<std::size_t>(i)]) {
-        h[static_cast<std::size_t>(i)] =
-            weighted_dist_(vertex_ptr_(static_cast<std::size_t>(i)),
-                           q_goal.data());
+        h[static_cast<std::size_t>(i)] = weighted_dist_(
+            vertex_ptr_(static_cast<std::size_t>(i)), q_goal.data());
       }
     }
     h[static_cast<std::size_t>(start_id)] =
@@ -2112,14 +2165,13 @@ class DiversePrmPlanner {
           if (ed.validated_epoch == env_epoch_ && !ed.valid) continue;
 
           const float c_uv =
-              use_clr
-                  ? std::min(vertex_clearance_[static_cast<std::size_t>(u)],
-                             vertex_clearance_[static_cast<std::size_t>(v)])
-                  : 1.0f;
+              use_clr ? std::min(vertex_clearance_[static_cast<std::size_t>(u)],
+                                 vertex_clearance_[static_cast<std::size_t>(v)])
+                      : 1.0f;
           const float ng =
-              gu + ae.length * (use_clr
-                                    ? clearance_mult_(c_uv, clr_margin, clr_weight)
-                                    : 1.0f);
+              gu + ae.length *
+                       (use_clr ? clearance_mult_(c_uv, clr_margin, clr_weight)
+                                : 1.0f);
           if (ng < g_score[static_cast<std::size_t>(v)]) {
             g_score[static_cast<std::size_t>(v)] = ng;
             parent[static_cast<std::size_t>(v)] = u;
@@ -2134,7 +2186,8 @@ class DiversePrmPlanner {
       // Reconstruct candidate node & edge sequence.
       std::vector<int> node_seq;
       std::vector<int> unvalidated_edges;
-      for (int cur = goal_id; cur != -1; cur = parent[static_cast<std::size_t>(cur)]) {
+      for (int cur = goal_id; cur != -1;
+           cur = parent[static_cast<std::size_t>(cur)]) {
         node_seq.push_back(cur);
         const int eid = parent_edge[static_cast<std::size_t>(cur)];
         if (eid >= 0 && edges_[static_cast<std::size_t>(eid)].validated_epoch !=
@@ -2165,11 +2218,11 @@ class DiversePrmPlanner {
       const int m = static_cast<int>(unvalidated_edges.size());
       std::vector<uint8_t> ok(static_cast<std::size_t>(m), 0);
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 1) num_threads(threads) if (threads > 1 && m >= 2)
+#pragma omp parallel for schedule(dynamic, 1) \
+    num_threads(threads) if (threads > 1 && m >= 2)
 #endif
       for (int i = 0; i < m; ++i) {
-        const auto& ed =
-            edges_[static_cast<std::size_t>(unvalidated_edges[i])];
+        const auto& ed = edges_[static_cast<std::size_t>(unvalidated_edges[i])];
         ok[static_cast<std::size_t>(i)] =
             validate_edge_(vertex_ptr_(static_cast<std::size_t>(ed.u)),
                            vertex_ptr_(static_cast<std::size_t>(ed.v)),
@@ -2230,13 +2283,14 @@ class DiversePrmPlanner {
             std::min({wp_clr[static_cast<std::size_t>(i)],
                       wp_clr[static_cast<std::size_t>(j)], target_clearance});
         if (req > 0.005f) {
-          const float c_min = eval_edge_min_clearance_(p[i].data(), p[j].data());
+          const float c_min =
+              eval_edge_min_clearance_(p[i].data(), p[j].data());
           if (c_min < req) return false;
         }
       }
       if (!preserve_homotopy || j <= i + 1) return true;
-      const float span = cum[static_cast<std::size_t>(j)] -
-                         cum[static_cast<std::size_t>(i)];
+      const float span =
+          cum[static_cast<std::size_t>(j)] - cum[static_cast<std::size_t>(i)];
       if (span <= 1e-6f) return true;
       // Pick up to 3 evenly spaced interior vertices between i and j.
       const int n_int = j - i - 1;
@@ -2252,11 +2306,10 @@ class DiversePrmPlanner {
       std::vector<float> q_chord(static_cast<std::size_t>(active_dim_));
       for (int t_i = 0; t_i < cnt; ++t_i) {
         const int k = idxs[t_i];
-        const float alpha = std::clamp(
-            (cum[static_cast<std::size_t>(k)] -
-             cum[static_cast<std::size_t>(i)]) /
-                span,
-            0.0f, 1.0f);
+        const float alpha = std::clamp((cum[static_cast<std::size_t>(k)] -
+                                        cum[static_cast<std::size_t>(i)]) /
+                                           span,
+                                       0.0f, 1.0f);
         interpolate_active_(p[i].data(), p[j].data(), alpha, q_chord.data());
         ++local_checks;
         if (!validate_edge_(p[k].data(), q_chord.data(), resolution)) {
@@ -2396,8 +2449,8 @@ class DiversePrmPlanner {
       float max_p = 0.0f;
       for (int j = 0; j < active_dim_; ++j) {
         if (is_periodic_[static_cast<std::size_t>(j)]) {
-          max_p = std::max(
-              max_p, std::abs(wrap_angle_(path[i + 1][j] - path[i][j])));
+          max_p = std::max(max_p,
+                           std::abs(wrap_angle_(path[i + 1][j] - path[i][j])));
         }
       }
       if (max_p > 0.90f * kPi) {
@@ -2468,11 +2521,12 @@ class DiversePrmPlanner {
   /// ``b`` is collision-free in the true ESDF (same homotopy class).
   auto is_uvd_deformable_(const std::vector<std::vector<float>>& a,
                           const std::vector<std::vector<float>>& b,
-                          int resolution, int threads,
-                          int& edges_checked) const -> bool {
+                          int resolution, int threads, int& edges_checked) const
+      -> bool {
     const int m = static_cast<int>(std::min(a.size(), b.size()));
     if (m <= 2) return true;
-    // Check midpoint first: immediately separates obstacle-split pairs in 1 edge check.
+    // Check midpoint first: immediately separates obstacle-split pairs in 1
+    // edge check.
     const int mid = m / 2;
     ++edges_checked;
     if (!validate_edge_(a[static_cast<std::size_t>(mid)].data(),
@@ -2488,7 +2542,8 @@ class DiversePrmPlanner {
     const int n_rem = static_cast<int>(rem.size());
     std::vector<uint8_t> ok(static_cast<std::size_t>(n_rem), 0);
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 1) num_threads(threads) if (threads > 1 && n_rem >= 4)
+#pragma omp parallel for schedule(dynamic, 1) \
+    num_threads(threads) if (threads > 1 && n_rem >= 4)
 #endif
     for (int i = 0; i < n_rem; ++i) {
       const int idx = rem[static_cast<std::size_t>(i)];
@@ -2529,9 +2584,8 @@ class DiversePrmPlanner {
     return dp[n * m - 1];
   }
 
-  float discrete_frechet_body_(
-      const std::vector<std::vector<float>>& p,
-      const std::vector<std::vector<float>>& q) const {
+  float discrete_frechet_body_(const std::vector<std::vector<float>>& p,
+                               const std::vector<std::vector<float>>& q) const {
     const std::size_t n = p.size();
     const std::size_t m = q.size();
     std::vector<float> dp(n * m, 0.0f);
@@ -2562,8 +2616,8 @@ class DiversePrmPlanner {
                                std::vector<int>& parent,
                                std::vector<int>& parent_edge) const {
     const int n = static_cast<int>(vertex_valid_.size());
-    const bool use_clr = (clr_weight > 0.0f &&
-                          vertex_clearance_.size() == vertex_valid_.size());
+    const bool use_clr =
+        (clr_weight > 0.0f && vertex_clearance_.size() == vertex_valid_.size());
     dist.assign(static_cast<std::size_t>(n),
                 std::numeric_limits<float>::infinity());
     parent.assign(static_cast<std::size_t>(n), -1);
@@ -2580,14 +2634,15 @@ class DiversePrmPlanner {
         continue;
       }
       const float mult =
-          use_clr ? clearance_mult_(
-                        vertex_clearance_[static_cast<std::size_t>(v)],
-                        clr_margin, clr_weight)
-                  : 1.0f;
+          use_clr
+              ? clearance_mult_(vertex_clearance_[static_cast<std::size_t>(v)],
+                                clr_margin, clr_weight)
+              : 1.0f;
       const float d0 = lk.length * mult;
       if (d0 < dist[static_cast<std::size_t>(v)]) {
         dist[static_cast<std::size_t>(v)] = d0;
-        parent[static_cast<std::size_t>(v)] = -2;  // directly linked to endpoint
+        parent[static_cast<std::size_t>(v)] =
+            -2;  // directly linked to endpoint
         parent_edge[static_cast<std::size_t>(v)] = -1;
         pq.push({d0, v});
       }
@@ -2610,14 +2665,13 @@ class DiversePrmPlanner {
         const auto& ed = edges_[static_cast<std::size_t>(eid)];
         if (ed.validated_epoch == env_epoch_ && !ed.valid) continue;
         const float c_uv =
-            use_clr
-                ? std::min(vertex_clearance_[static_cast<std::size_t>(u)],
-                           vertex_clearance_[static_cast<std::size_t>(v)])
-                : 1.0f;
+            use_clr ? std::min(vertex_clearance_[static_cast<std::size_t>(u)],
+                               vertex_clearance_[static_cast<std::size_t>(v)])
+                    : 1.0f;
         const float nd =
-            du + ae.length * (use_clr
-                                  ? clearance_mult_(c_uv, clr_margin, clr_weight)
-                                  : 1.0f);
+            du +
+            ae.length * (use_clr ? clearance_mult_(c_uv, clr_margin, clr_weight)
+                                 : 1.0f);
         if (nd < dist[static_cast<std::size_t>(v)]) {
           dist[static_cast<std::size_t>(v)] = nd;
           parent[static_cast<std::size_t>(v)] = u;
@@ -2684,7 +2738,8 @@ class DiversePrmPlanner {
   }
 
   /// Generate cfg.num_particles diverse, 100% VAMP-validated whole-body paths
-  /// evenly across the discovered canonical homotopy classes (zero blind noise).
+  /// evenly across the discovered canonical homotopy classes (zero blind
+  /// noise).
   void generate_particles_(
       const std::vector<float>& q_start, const std::vector<float>& q_goal,
       const std::vector<float>& q_home, const QueryLinks& start_links,
@@ -2693,8 +2748,7 @@ class DiversePrmPlanner {
       const std::vector<double>& canonical_costs,
       const std::vector<std::vector<std::array<float, 2>>>& canonical_xy,
       const DiversePrmConfig& cfg, int threads, int& edges_checked,
-      int& lazy_iters,
-      std::vector<std::vector<std::vector<float>>>& out_paths,
+      int& lazy_iters, std::vector<std::vector<std::vector<float>>>& out_paths,
       std::vector<int>& out_groups) {
     using PathVec = std::vector<std::vector<float>>;
     const int K = static_cast<int>(canonical_paths.size());
@@ -2710,7 +2764,8 @@ class DiversePrmPlanner {
     const float end_clear = std::min(0.55f, 0.22f * base_sg_dist);
 
     // 1) Compute safe passage-pinning balls per homotopy class (when K > 1).
-    //    Radius <= 0.42 * min_dist_to_other_classes so balls never invade another class.
+    //    Radius <= 0.42 * min_dist_to_other_classes so balls never invade
+    //    another class.
     std::vector<std::vector<Ball>> class_pin_balls(static_cast<std::size_t>(K));
     if (K > 1) {
       for (int c = 0; c < K; ++c) {
@@ -2728,7 +2783,8 @@ class DiversePrmPlanner {
           for (int o = 0; o < K; ++o) {
             if (o == c) continue;
             for (const auto& op : canonical_xy[static_cast<std::size_t>(o)]) {
-              const float d = std::hypot(c_xy[i][0] - op[0], c_xy[i][1] - op[1]);
+              const float d =
+                  std::hypot(c_xy[i][0] - op[0], c_xy[i][1] - op[1]);
               if (d < min_other) min_other = d;
             }
           }
@@ -2738,8 +2794,7 @@ class DiversePrmPlanner {
           }
         }
         if (best_d > 0.35f) {
-          const float rad =
-              std::clamp(0.42f * best_d, 0.25f, cfg.block_radius);
+          const float rad = std::clamp(0.42f * best_d, 0.25f, cfg.block_radius);
           for (int delta : {-1, 0, 1}) {
             const int idx = std::clamp(static_cast<int>(best_i) + delta, 1,
                                        static_cast<int>(m) - 2);
@@ -2747,8 +2802,8 @@ class DiversePrmPlanner {
             const float by = c_xy[static_cast<std::size_t>(idx)][1];
             const float ds = std::hypot(bx - q_start[base_xy_[0]],
                                         by - q_start[base_xy_[1]]);
-            const float dg = std::hypot(bx - q_goal[base_xy_[0]],
-                                        by - q_goal[base_xy_[1]]);
+            const float dg =
+                std::hypot(bx - q_goal[base_xy_[0]], by - q_goal[base_xy_[1]]);
             const float max_r = std::min(ds, dg) - end_clear;
             if (max_r >= 0.20f) {
               class_pin_balls[static_cast<std::size_t>(c)].push_back(
@@ -2879,12 +2934,12 @@ class DiversePrmPlanner {
       //    balanced; via-milestones below cover tight-to-wide clearance bands).
       if (quota >= 4 && !f_start.empty() && !f_goal.empty()) {
         PathVec cand;
-        if (lazy_astar_(q_start, q_goal, f_start, f_goal, v_blocked,
-                        e_blocked, cfg, threads, cand, edges_checked,
-                        lazy_iters, 3.5f, std::max(cfg.clearance_margin, 0.20f),
+        if (lazy_astar_(q_start, q_goal, f_start, f_goal, v_blocked, e_blocked,
+                        cfg, threads, cand, edges_checked, lazy_iters, 3.5f,
+                        std::max(cfg.clearance_margin, 0.20f),
                         /*max_repairs_override=*/25)) {
-          shortcut_path_(cand, 1, cfg.check_resolution, threads,
-                         edges_checked, /*preserve_homotopy=*/true, 0.18f);
+          shortcut_path_(cand, 1, cfg.check_resolution, threads, edges_checked,
+                         /*preserve_homotopy=*/true, 0.18f);
           clean_path_endpoints_(cand, q_start, q_goal);
           if (path_length_(cand) <= cfg.max_detour_ratio * cost0 &&
               !path_hits_balls_(cand, other_balls)) {
@@ -2893,8 +2948,10 @@ class DiversePrmPlanner {
         }
       }
 
-      // 3) Via-milestone bidirectional Dijkstra + FPS + 2-phase parallel assembly.
-      const double cost_c = std::max(canonical_costs[static_cast<std::size_t>(c)], 0.35);
+      // 3) Via-milestone bidirectional Dijkstra + FPS + 2-phase parallel
+      // assembly.
+      const double cost_c =
+          std::max(canonical_costs[static_cast<std::size_t>(c)], 0.35);
       const auto& ref_xy = canonical_xy[static_cast<std::size_t>(c)];
       if (!f_start.empty() && !f_goal.empty() &&
           static_cast<int>(class_paths.size()) < quota) {
@@ -2913,8 +2970,9 @@ class DiversePrmPlanner {
           const float tight_cap = static_cast<float>(
               std::min(static_cast<double>(cfg.max_detour_ratio), 1.95) *
               cost_c);
-          const float wide_cap = static_cast<float>(
-              static_cast<double>(cfg.max_detour_ratio) * std::max(cost0, cost_c));
+          const float wide_cap =
+              static_cast<float>(static_cast<double>(cfg.max_detour_ratio) *
+                                 std::max(cost0, cost_c));
 
           std::vector<int> elig;
           elig.reserve(static_cast<std::size_t>(nv / 2));
@@ -2953,8 +3011,11 @@ class DiversePrmPlanner {
             const float vy = q[base_xy_[1]];
             float arm_l = 0.0f, arm_r = 0.0f;
             for (int j = 0; j < active_dim_; ++j) {
-              const int fj = is_subgroup_ ? active_indices_[static_cast<std::size_t>(j)] : j;
-              const float dj = (q[j] - q_home[static_cast<std::size_t>(j)]) * weights_[static_cast<std::size_t>(j)];
+              const int fj = is_subgroup_
+                                 ? active_indices_[static_cast<std::size_t>(j)]
+                                 : j;
+              const float dj = (q[j] - q_home[static_cast<std::size_t>(j)]) *
+                               weights_[static_cast<std::size_t>(j)];
               if (fj >= 7 && fj <= 13) arm_l += dj * dj;
               if (fj >= 17 && fj <= 23) arm_r += dj * dj;
             }
@@ -2969,9 +3030,12 @@ class DiversePrmPlanner {
                 2.2f * signed_lateral_offset_(vx, vy, ref_xy),
                 (idx_theta >= 0) ? 0.65f * std::cos(q[idx_theta]) : 0.0f,
                 (idx_theta >= 0) ? 0.65f * std::sin(q[idx_theta]) : 0.0f,
-                (idx_ankle >= 0) ? 0.8f * (q[idx_ankle] - q_home[idx_ankle]) : 0.0f,
-                (idx_wpitch >= 0) ? 0.6f * (q[idx_wpitch] - q_home[idx_wpitch]) : 0.0f,
-                (idx_wyaw >= 0) ? 0.6f * (q[idx_wyaw] - q_home[idx_wyaw]) : 0.0f,
+                (idx_ankle >= 0) ? 0.8f * (q[idx_ankle] - q_home[idx_ankle])
+                                 : 0.0f,
+                (idx_wpitch >= 0) ? 0.6f * (q[idx_wpitch] - q_home[idx_wpitch])
+                                  : 0.0f,
+                (idx_wyaw >= 0) ? 0.6f * (q[idx_wyaw] - q_home[idx_wyaw])
+                                : 0.0f,
                 0.45f * std::sqrt(arm_l) - 0.45f * std::sqrt(arm_r),
                 2.5f * clr,
             };
@@ -3057,11 +3121,11 @@ class DiversePrmPlanner {
             const int m_val = static_cast<int>(to_validate.size());
             std::vector<uint8_t> ok_e(static_cast<std::size_t>(m_val), 0);
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 1) num_threads(threads) if (threads > 1 && m_val >= 2)
+#pragma omp parallel for schedule(dynamic, 1) \
+    num_threads(threads) if (threads > 1 && m_val >= 2)
 #endif
             for (int i = 0; i < m_val; ++i) {
-              const auto& ed =
-                  edges_[static_cast<std::size_t>(to_validate[i])];
+              const auto& ed = edges_[static_cast<std::size_t>(to_validate[i])];
               ok_e[static_cast<std::size_t>(i)] =
                   validate_edge_(vertex_ptr_(static_cast<std::size_t>(ed.u)),
                                  vertex_ptr_(static_cast<std::size_t>(ed.v)),
@@ -3097,8 +3161,8 @@ class DiversePrmPlanner {
             return cur == -2;
           };
           std::vector<int> active_v;
-          const int cap_eval = std::min<int>(static_cast<int>(picked_v.size()),
-                                             needed + 8);
+          const int cap_eval =
+              std::min<int>(static_cast<int>(picked_v.size()), needed + 8);
           active_v.reserve(static_cast<std::size_t>(cap_eval));
           for (int v : picked_v) {
             if (static_cast<int>(active_v.size()) >= cap_eval) break;
@@ -3111,12 +3175,14 @@ class DiversePrmPlanner {
           // picked_v for direct-chord fallback.
           for (int v : picked_v) {
             if (static_cast<int>(active_v.size()) >= cap_eval) break;
-            if (std::find(active_v.begin(), active_v.end(), v) == active_v.end()) {
+            if (std::find(active_v.begin(), active_v.end(), v) ==
+                active_v.end()) {
               active_v.push_back(v);
             }
           }
 
-          // Phase 2: Parallel read-only path assembly + pinned-via shortcutting.
+          // Phase 2: Parallel read-only path assembly + pinned-via
+          // shortcutting.
           const int m_pick = static_cast<int>(active_v.size());
           std::vector<PathVec> cands(static_cast<std::size_t>(m_pick));
           std::vector<uint8_t> cand_ok(static_cast<std::size_t>(m_pick), 0);
@@ -3124,17 +3190,17 @@ class DiversePrmPlanner {
           const std::array<float, 4> clr_targets = {0.0f, 0.08f, 0.14f, 0.20f};
 
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 1) num_threads(threads) if (threads > 1 && m_pick >= 4)
+#pragma omp parallel for schedule(dynamic, 1) \
+    num_threads(threads) if (threads > 1 && m_pick >= 4)
 #endif
           for (int idx = 0; idx < m_pick; ++idx) {
             const int v = active_v[static_cast<std::size_t>(idx)];
             int lc = 0;
 
-            auto build_half = [&](bool from_start,
-                                  const std::vector<float>& q_end,
-                                  const std::vector<int>& par,
-                                  const std::vector<int>& pe,
-                                  PathVec& out_half) -> bool {
+            auto build_half =
+                [&](bool from_start, const std::vector<float>& q_end,
+                    const std::vector<int>& par, const std::vector<int>& pe,
+                    PathVec& out_half) -> bool {
               std::vector<int> nodes;
               int cur = v;
               int guard = 0;
@@ -3157,14 +3223,16 @@ class DiversePrmPlanner {
                 out_half.reserve(nodes.size() + 1);
                 if (from_start) {
                   out_half.push_back(q_end);
-                  for (int k = static_cast<int>(nodes.size()) - 1; k >= 0; --k) {
-                    const float* qp = vertex_ptr_(
-                        static_cast<std::size_t>(nodes[static_cast<std::size_t>(k)]));
+                  for (int k = static_cast<int>(nodes.size()) - 1; k >= 0;
+                       --k) {
+                    const float* qp = vertex_ptr_(static_cast<std::size_t>(
+                        nodes[static_cast<std::size_t>(k)]));
                     out_half.emplace_back(qp, qp + active_dim_);
                   }
                 } else {
                   for (int nid : nodes) {
-                    const float* qp = vertex_ptr_(static_cast<std::size_t>(nid));
+                    const float* qp =
+                        vertex_ptr_(static_cast<std::size_t>(nid));
                     out_half.emplace_back(qp, qp + active_dim_);
                   }
                   out_half.push_back(q_end);
@@ -3235,8 +3303,9 @@ class DiversePrmPlanner {
 
       // 4) Contact-free VAMP-verified local via-milestone fallback (for short
       //    near-goal paths or narrow single-file passages).
-      //    Subdivide class_paths[0] while preserving EVERY original corner vertex
-      //    so every consecutive anchor segment stays strictly inside a validated edge!
+      //    Subdivide class_paths[0] while preserving EVERY original corner
+      //    vertex so every consecutive anchor segment stays strictly inside a
+      //    validated edge!
       if (static_cast<int>(class_paths.size()) < quota) {
         const int needed = quota - static_cast<int>(class_paths.size());
         PathVec anchor;
@@ -3254,10 +3323,10 @@ class DiversePrmPlanner {
                 anchor.push_back(base_p[si + 1]);
               } else {
                 std::vector<float> pt(static_cast<std::size_t>(active_dim_));
-                interpolate_active_(base_p[si].data(), base_p[si + 1].data(),
-                                    static_cast<float>(d) /
-                                        static_cast<float>(divs),
-                                    pt.data());
+                interpolate_active_(
+                    base_p[si].data(), base_p[si + 1].data(),
+                    static_cast<float>(d) / static_cast<float>(divs),
+                    pt.data());
                 anchor.push_back(std::move(pt));
               }
             }
@@ -3292,15 +3361,19 @@ class DiversePrmPlanner {
           const float scale = 0.20f + 0.50f * lrng.uniform01();
           const float lat = (lrng.uniform01() * 2.0f - 1.0f) * scale;
           const float lon = (lrng.uniform01() * 2.0f - 1.0f) * 0.25f * scale;
-          q[base_xy_[0]] = clamp_or_wrap_(base_xy_[0], qa[base_xy_[0]] + lat * nx + lon * tx / std::max(tlen, 1e-3f));
-          q[base_xy_[1]] = clamp_or_wrap_(base_xy_[1], qa[base_xy_[1]] + lat * ny + lon * ty / std::max(tlen, 1e-3f));
+          q[base_xy_[0]] =
+              clamp_or_wrap_(base_xy_[0], qa[base_xy_[0]] + lat * nx +
+                                              lon * tx / std::max(tlen, 1e-3f));
+          q[base_xy_[1]] =
+              clamp_or_wrap_(base_xy_[1], qa[base_xy_[1]] + lat * ny +
+                                              lon * ty / std::max(tlen, 1e-3f));
           if (idx_theta >= 0) {
-            q[idx_theta] =
-                wrap_angle_(qa[idx_theta] + (lrng.uniform01() * 2.0f - 1.0f) * 0.65f);
+            q[idx_theta] = wrap_angle_(
+                qa[idx_theta] + (lrng.uniform01() * 2.0f - 1.0f) * 0.65f);
           }
           if (idx_ankle >= 0) {
-            q[idx_ankle] =
-                clamp_or_wrap_(idx_ankle, qa[idx_ankle] + lrng.uniform(-0.10f, 0.30f));
+            q[idx_ankle] = clamp_or_wrap_(
+                idx_ankle, qa[idx_ankle] + lrng.uniform(-0.10f, 0.30f));
           }
           if (idx_wpitch >= 0) {
             q[idx_wpitch] = clamp_or_wrap_(
@@ -3311,7 +3384,8 @@ class DiversePrmPlanner {
                 idx_wyaw, qa[idx_wyaw] + lrng.uniform(-0.35f, 0.35f));
           }
           for (int j = 0; j < active_dim_; ++j) {
-            const int fj = is_subgroup_ ? active_indices_[static_cast<std::size_t>(j)] : j;
+            const int fj =
+                is_subgroup_ ? active_indices_[static_cast<std::size_t>(j)] : j;
             if (fj >= 7 && fj != 14 && fj != 15 && fj != 16) {
               q[j] = clamp_or_wrap_(
                   j, qa[j] + (lrng.uniform01() * 2.0f - 1.0f) * 0.30f);
@@ -3332,7 +3406,8 @@ class DiversePrmPlanner {
         std::vector<int> loc_checks(static_cast<std::size_t>(nv_loc), 0);
 
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 1) num_threads(threads) if (threads > 1 && nv_loc >= 4)
+#pragma omp parallel for schedule(dynamic, 1) \
+    num_threads(threads) if (threads > 1 && nv_loc >= 4)
 #endif
         for (int idx = 0; idx < nv_loc; ++idx) {
           const int ci = valid_loc[static_cast<std::size_t>(idx)];
@@ -3374,8 +3449,7 @@ class DiversePrmPlanner {
                 validate_edge_(qv,
                                anchor[static_cast<std::size_t>(hi_i)].data(),
                                cfg.check_resolution)) {
-              PathVec left(anchor.begin(),
-                           anchor.begin() + lo_i + 1);
+              PathVec left(anchor.begin(), anchor.begin() + lo_i + 1);
               left.emplace_back(qv, qv + active_dim_);
               PathVec right;
               right.emplace_back(qv, qv + active_dim_);
@@ -3399,15 +3473,16 @@ class DiversePrmPlanner {
              idx < nv_loc && static_cast<int>(class_paths.size()) < quota;
              ++idx) {
           if (!loc_path_ok[static_cast<std::size_t>(idx)]) continue;
-          try_accept(std::move(loc_paths[static_cast<std::size_t>(idx)]),
-                     0.03f, 0.08f);
+          try_accept(std::move(loc_paths[static_cast<std::size_t>(idx)]), 0.03f,
+                     0.08f);
         }
       }
 
       // 5) Guaranteed fill to exact quota from validated class particles.
       const std::size_t unique_cnt = class_paths.size();
       for (int i = 0; i < quota; ++i) {
-        out_paths.push_back(class_paths[static_cast<std::size_t>(i) % unique_cnt]);
+        out_paths.push_back(
+            class_paths[static_cast<std::size_t>(i) % unique_cnt]);
         out_groups.push_back(c);
       }
     }

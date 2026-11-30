@@ -417,7 +417,6 @@ class OmplVampPlanner:
         """
         ...
 
-
 class MimicRule:
     """Linear follower relation: q_full[follower_full_idx] = multiplier * q_active[leader_active_idx] + offset."""
 
@@ -436,7 +435,6 @@ class MimicRule:
         multiplier: float = 1.0,
         offset: float = 0.0,
     ) -> None: ...
-
 
 class DiversePrmConfig:
     """Configuration for ``DiversePrmPlanner.plan_diverse``."""
@@ -462,7 +460,6 @@ class DiversePrmConfig:
 
     def __init__(self) -> None: ...
 
-
 class DiversePlanResult:
     """Result of ``DiversePrmPlanner.plan_diverse``."""
 
@@ -486,7 +483,6 @@ class DiversePlanResult:
     def edges_validated(self) -> int: ...
     @property
     def lazy_iterations(self) -> int: ...
-
 
 class DiversePrmPlanner:
     """Persistent lazy PRM returning topologically distinct paths using VAMP AVX2."""
