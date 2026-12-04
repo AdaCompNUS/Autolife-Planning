@@ -101,7 +101,7 @@ class DiversePRM : public ob::Planner {
     pis_.clear();
     pis_.use(pdef_);
     const ob::State* start = pis_.nextStart();
-    const ob::State* goal = pis_.nextGoal(ptc);
+    const ob::State* goal = pis_.nextGoal();
     if (start == nullptr || goal == nullptr) return results;
     if (!si_->isValid(start) || !si_->isValid(goal)) return results;
 
