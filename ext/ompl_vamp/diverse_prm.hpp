@@ -33,8 +33,10 @@
 #include <ompl/base/State.h>
 #include <ompl/base/StateSampler.h>
 #include <ompl/base/objectives/PathLengthOptimizationObjective.h>
+#include <ompl/base/spaces/RealVectorStateSpace.h>
 #include <ompl/base/spaces/constraint/ConstrainedStateSpace.h>
 #include <ompl/geometric/PathGeometric.h>
+#include <ompl/util/RandomNumbers.h>
 
 #include <algorithm>
 #include <cmath>
@@ -73,15 +75,7 @@ class DiversePRM : public ob::Planner {
   /// Drop the persistent roadmap and free all stored states.
   void clear() override {
     ob::Planner::clear();
-    for (ob::State* s : vertices_) {
-      if (s != nullptr) si_->freeState(s);
-    }
-    vertices_.clear();
-    vertex_valid_.clear();
-    edges_.clear();
-    adj_.clear();
-    roadmap_built_ = false;
-    vertices_epoch_ = 0;
+    clearRoadmap_();
   }
 
   /// Mark obstacles as changed so vertices and lazy edges revalidate on
@@ -138,21 +132,14 @@ class DiversePRM : public ob::Planner {
       return results;
     }
 
-    ensureRoadmap_(ptc);
+    ensureRoadmap_(start, goal, ptc);
 
     std::vector<double> dist_start;
     std::vector<double> dist_goal;
     auto start_links = connectEndpoint_(start, kConnectLinks, ptc, dist_start);
     const std::size_t n_after_start = vertices_.size();
     auto goal_links = connectEndpoint_(goal, kConnectLinks, ptc, dist_goal);
-    if (vertices_.size() > n_after_start) {
-      dist_start.resize(vertices_.size(),
-                        std::numeric_limits<double>::infinity());
-      for (std::size_t i = n_after_start; i < vertices_.size(); ++i) {
-        if (vertex_valid_[i])
-          dist_start[i] = si_->distance(start, vertices_[i]);
-      }
-    }
+    syncEndpointDists_(start, n_after_start, dist_start);
 
     // 1) Shortest valid path P0.
     StateVec p0(si_);
@@ -166,23 +153,48 @@ class DiversePRM : public ob::Planner {
     }
 
     const bool need_p0_search = !(direct_valid && custom_obj == nullptr);
-    if (need_p0_search && !start_links.empty() && !goal_links.empty() &&
-        !ptc()) {
-      std::vector<uint8_t> no_v(vertices_.size(), 0);
-      std::vector<uint8_t> no_e(edges_.size(), 0);
-      std::vector<int> nodes;
-      if (lazyAStar_(start, goal, start_links, goal_links, dist_goal, no_v,
-                     no_e, custom_obj, std::numeric_limits<double>::infinity(),
-                     ptc, nodes)) {
-        StateVec cand = nodesToStates_(start, goal, nodes);
-        shortcutPath_(cand, 2, nullptr);
-        const double cand_cost = pathCost_(cand.vec(), custom_obj);
-        if (cand_cost < cost0) {
-          p0 = std::move(cand);
-          cost0 = cand_cost;
-          p0_nodes = std::move(nodes);
+    bool rebuilt_for_p0 = false;
+    while (need_p0_search && !ptc()) {
+      if (!start_links.empty() && !goal_links.empty()) {
+        std::vector<uint8_t> no_v(vertices_.size(), 0);
+        std::vector<uint8_t> no_e(edges_.size(), 0);
+        std::vector<int> nodes;
+        if (lazyAStar_(start, goal, start_links, goal_links, dist_goal, no_v,
+                       no_e, custom_obj,
+                       std::numeric_limits<double>::infinity(), 0, ptc,
+                       nodes)) {
+          StateVec cand = nodesToStates_(start, goal, nodes);
+          shortcutPath_(cand, 2, nullptr);
+          partialShortcut_(cand, custom_obj, nullptr, ptc);
+          const double cand_cost = pathCost_(cand.vec(), custom_obj);
+          if (cand_cost < cost0) {
+            p0 = std::move(cand);
+            cost0 = cand_cost;
+            p0_nodes = std::move(nodes);
+          }
+          break;
         }
       }
+      if (p0.vec().size() >= 2 || ptc()) break;
+
+      // Roadmap disconnected or endpoint unlinked: grow with uniform valid
+      // milestones (matching OMPL LazyPRM / PRM) until connected or ptc().
+      if (static_cast<int>(vertices_.size()) >= kMaxVertices) {
+        if (rebuilt_for_p0) break;
+        rebuilt_for_p0 = true;
+        clearRoadmap_();
+        ensureRoadmap_(start, goal, ptc);
+        start_links = connectEndpoint_(start, kConnectLinks, ptc, dist_start);
+        const std::size_t n_s = vertices_.size();
+        goal_links = connectEndpoint_(goal, kConnectLinks, ptc, dist_goal);
+        syncEndpointDists_(start, n_s, dist_start);
+        continue;
+      }
+
+      const std::size_t old_n = vertices_.size();
+      if (growRoadmap_(kGrowBatch, start, goal, ptc) == 0) break;
+      connectRange_(start, old_n, kConnectLinks, ptc, dist_start, start_links);
+      connectRange_(goal, old_n, kConnectLinks, ptc, dist_goal, goal_links);
     }
 
     if (p0.vec().size() < 2) return results;
@@ -343,7 +355,8 @@ class DiversePRM : public ob::Planner {
                   : std::numeric_limits<double>::infinity();
           std::vector<int> cand_nodes;
           if (!lazyAStar_(start, goal, f_start, f_goal, dist_goal, v_blocked,
-                          e_blocked, custom_obj, astar_cap, ptc, cand_nodes)) {
+                          e_blocked, custom_obj, astar_cap, kMaxLazyRepairs,
+                          ptc, cand_nodes)) {
             continue;
           }
 
@@ -379,30 +392,25 @@ class DiversePRM : public ob::Planner {
             continue;
           }
 
-          const std::size_t before_short = cand.vec().size();
           shortcutPath_(cand, 1, &accepted_samples);
+          partialShortcut_(cand, custom_obj, &accepted_samples, ptc);
           const double cand_len = pathLength_(cand.vec());
           if (len0 > 1e-6 && cand_len > kMaxDetourRatio * len0) {
             continue;
           }
 
-          StateVec cand_samp = (cand.vec().size() == before_short)
-                                   ? std::move(raw_samp)
-                                   : resamplePath_(cand.vec(), kUvdSamples);
-          if (cand.vec().size() != before_short) {
-            collapsed_into = -1;
-            for (std::size_t k = 0; k < accepted_samples.size(); ++k) {
-              if (isUvdDeformable_(cand_samp.vec(),
-                                   accepted_samples[k].vec())) {
-                collapsed_into = static_cast<int>(k);
-                break;
-              }
+          StateVec cand_samp = resamplePath_(cand.vec(), kUvdSamples);
+          collapsed_into = -1;
+          for (std::size_t k = 0; k < accepted_samples.size(); ++k) {
+            if (isUvdDeformable_(cand_samp.vec(), accepted_samples[k].vec())) {
+              collapsed_into = static_cast<int>(k);
+              break;
             }
-            if (collapsed_into >= 0) {
-              pin_collapse_apex(cand_samp, collapsed_into);
-              mark_collapsed_nodes();
-              continue;
-            }
+          }
+          if (collapsed_into >= 0) {
+            pin_collapse_apex(cand_samp, collapsed_into);
+            mark_collapsed_nodes();
+            continue;
           }
 
           for (int node : cand_nodes) {
@@ -433,6 +441,8 @@ class DiversePRM : public ob::Planner {
 
  private:
   static constexpr int kNumSamples = 1024;
+  static constexpr int kGrowBatch = 256;
+  static constexpr int kMaxVertices = 4096;
   static constexpr int kNeighbors = 24;
   static constexpr int kConnectLinks = 8;
   static constexpr int kUvdSamples = 8;
@@ -499,10 +509,108 @@ class DiversePRM : public ob::Planner {
     double length = 0.0;
   };
 
+  const ob::RealVectorStateSpace* realSpace_() const {
+    const ob::StateSpace* sp =
+        css_ != nullptr ? css_->getSpace().get() : si_->getStateSpace().get();
+    return dynamic_cast<const ob::RealVectorStateSpace*>(sp);
+  }
+
+  double* realValues_(ob::State* s) const {
+    if (css_ != nullptr) {
+      return s->as<ob::WrapperStateSpace::StateType>()
+          ->getState()
+          ->as<ob::RealVectorStateSpace::StateType>()
+          ->values;
+    }
+    return s->as<ob::RealVectorStateSpace::StateType>()->values;
+  }
+
+  const double* realValues_(const ob::State* s) const {
+    if (css_ != nullptr) {
+      return s->as<ob::WrapperStateSpace::StateType>()
+          ->getState()
+          ->as<ob::RealVectorStateSpace::StateType>()
+          ->values;
+    }
+    return s->as<ob::RealVectorStateSpace::StateType>()->values;
+  }
+
   bool isOnManifold_(const ob::State* s) const {
     if (!si_->satisfiesBounds(s)) return false;
     if (css_ != nullptr && !css_->getConstraint()->isSatisfied(s)) return false;
     return true;
+  }
+
+  bool projectOnManifold_(ob::State* s) const {
+    if (css_ != nullptr && !css_->getConstraint()->project(s)) return false;
+    return isOnManifold_(s);
+  }
+
+  auto computeCoordWeights_(const ob::State* start, const ob::State* goal) const
+      -> std::vector<double> {
+    const ob::RealVectorStateSpace* rspace = realSpace_();
+    if (rspace == nullptr) return {};
+    const std::size_t dim = rspace->getDimension();
+    const auto& bounds = rspace->getBounds();
+    const double* s0 = realValues_(start);
+    const double* s1 = realValues_(goal);
+    std::vector<double> weights(dim, 1.0);
+    for (std::size_t j = 0; j < dim; ++j) {
+      const double span = std::max(0.0, bounds.high[j] - bounds.low[j]);
+      const double w = span + 2.0 * std::abs(s1[j] - s0[j]);
+      weights[j] = std::max(1e-6, w * w);
+    }
+    return weights;
+  }
+
+  bool sampleSparse_(const ob::State* start, const ob::State* goal,
+                     const std::vector<double>& weights, ob::State* out) {
+    const ob::RealVectorStateSpace* rspace = realSpace_();
+    if (rspace == nullptr || weights.empty()) return false;
+    const std::size_t dim = rspace->getDimension();
+    const auto& bounds = rspace->getBounds();
+    const double* s0 = realValues_(start);
+    const double* s1 = realValues_(goal);
+    double* dst = realValues_(out);
+
+    const double t = rng_.uniform01();
+    for (std::size_t j = 0; j < dim; ++j) {
+      const double interp = s0[j] + t * (s1[j] - s0[j]);
+      dst[j] = std::clamp(interp + rng_.gaussian(0.0, 0.12), bounds.low[j],
+                          bounds.high[j]);
+    }
+
+    const int num_pick =
+        std::min<int>(static_cast<int>(dim), rng_.uniform01() < 0.5 ? 2 : 3);
+    int picked[3] = {-1, -1, -1};
+    for (int p = 0; p < num_pick; ++p) {
+      double total = 0.0;
+      for (std::size_t j = 0; j < dim; ++j) {
+        bool used = false;
+        for (int q = 0; q < p; ++q) {
+          if (picked[q] == static_cast<int>(j)) used = true;
+        }
+        if (!used) total += weights[j];
+      }
+      if (total <= 0.0) break;
+      double r = rng_.uniform01() * total;
+      std::size_t chosen = dim - 1;
+      for (std::size_t j = 0; j < dim; ++j) {
+        bool used = false;
+        for (int q = 0; q < p; ++q) {
+          if (picked[q] == static_cast<int>(j)) used = true;
+        }
+        if (used) continue;
+        r -= weights[j];
+        if (r <= 0.0) {
+          chosen = j;
+          break;
+        }
+      }
+      picked[p] = static_cast<int>(chosen);
+      dst[chosen] = rng_.uniformReal(bounds.low[chosen], bounds.high[chosen]);
+    }
+    return projectOnManifold_(out);
   }
 
   double motionCost_(const ob::State* a, const ob::State* b,
@@ -528,27 +636,59 @@ class DiversePRM : public ob::Planner {
     return total;
   }
 
-  void ensureRoadmap_(const ob::PlannerTerminationCondition& ptc) {
+  void clearRoadmap_() {
+    for (ob::State* s : vertices_) {
+      if (s != nullptr) si_->freeState(s);
+    }
+    if (cached_goal_ != nullptr) {
+      si_->freeState(cached_goal_);
+      cached_goal_ = nullptr;
+    }
+    vertices_.clear();
+    vertex_valid_.clear();
+    edges_.clear();
+    adj_.clear();
+    roadmap_built_ = false;
+    vertices_epoch_ = 0;
+  }
+
+  void ensureRoadmap_(const ob::State* start, const ob::State* goal,
+                      const ob::PlannerTerminationCondition& ptc) {
     if (roadmap_built_) {
-      revalidateVertices_();
-      return;
+      const bool goal_shifted =
+          (cached_goal_ != nullptr && si_->distance(goal, cached_goal_) > 1.0);
+      if (!goal_shifted) {
+        revalidateVertices_();
+        int valid_count = 0;
+        for (uint8_t v : vertex_valid_) valid_count += v;
+        if (valid_count * 2 >= kNumSamples) return;
+      }
+      clearRoadmap_();
     }
 
     auto sampler = si_->allocStateSampler();
     ob::State* s = si_->allocState();
+    const auto weights = computeCoordWeights_(start, goal);
     const int max_attempts = kNumSamples * 25;
     vertices_.reserve(static_cast<std::size_t>(kNumSamples));
 
     for (int attempts = 0; static_cast<int>(vertices_.size()) < kNumSamples &&
                            attempts < max_attempts && !ptc();
          ++attempts) {
-      sampler->sampleUniform(s);
-      if (isOnManifold_(s) && si_->isValid(s)) {
+      bool on_manifold = false;
+      if (!weights.empty() && rng_.uniform01() < 0.6) {
+        on_manifold = sampleSparse_(start, goal, weights, s);
+      } else {
+        sampler->sampleUniform(s);
+        on_manifold = isOnManifold_(s);
+      }
+      if (on_manifold && si_->isValid(s)) {
         vertices_.push_back(si_->cloneState(s));
       }
     }
     si_->freeState(s);
 
+    cached_goal_ = si_->cloneState(goal);
     vertex_valid_.assign(vertices_.size(), 1);
     vertices_epoch_ = env_epoch_;
     buildKnnGraph_();
@@ -622,7 +762,7 @@ class DiversePRM : public ob::Planner {
     }
   }
 
-  void appendBridgeVertex_(ob::State* s) {
+  void appendVertex_(ob::State* s) {
     const int new_id = static_cast<int>(vertices_.size());
     vertices_.push_back(s);
     vertex_valid_.push_back(1);
@@ -633,10 +773,11 @@ class DiversePRM : public ob::Planner {
     std::vector<std::pair<double, int>> dists;
     dists.reserve(prev_n);
     for (std::size_t j = 0; j < prev_n; ++j) {
+      if (!vertex_valid_[j]) continue;
       dists.emplace_back(si_->distance(s, vertices_[j]), static_cast<int>(j));
     }
-    const std::size_t k =
-        std::min<std::size_t>(static_cast<std::size_t>(kNeighbors), prev_n);
+    const std::size_t k = std::min<std::size_t>(
+        static_cast<std::size_t>(kNeighbors), dists.size());
     if (dists.size() > k) {
       std::nth_element(dists.begin(), dists.begin() + k, dists.end());
       dists.resize(k);
@@ -649,25 +790,69 @@ class DiversePRM : public ob::Planner {
     }
   }
 
-  auto connectEndpoint_(const ob::State* end_state, int k_conn,
-                        const ob::PlannerTerminationCondition& ptc,
-                        std::vector<double>& out_dists)
-      -> std::vector<QueryLink> {
-    std::vector<QueryLink> links;
+  auto growRoadmap_(int batch_size, const ob::State* start,
+                    const ob::State* goal,
+                    const ob::PlannerTerminationCondition& ptc) -> int {
+    const int room = kMaxVertices - static_cast<int>(vertices_.size());
+    const int target = std::min(batch_size, room);
+    if (target <= 0) return 0;
+
+    auto sampler = si_->allocStateSampler();
+    ob::State* tmp = si_->allocState();
+    const auto weights = computeCoordWeights_(start, goal);
+    const int max_attempts = target * 25;
+    int added = 0;
+    for (int attempts = 0; added < target && attempts < max_attempts && !ptc();
+         ++attempts) {
+      bool on_manifold = false;
+      if (!weights.empty() && rng_.uniform01() < 0.6) {
+        on_manifold = sampleSparse_(start, goal, weights, tmp);
+      } else {
+        sampler->sampleUniform(tmp);
+        on_manifold = isOnManifold_(tmp);
+      }
+      if (on_manifold && si_->isValid(tmp)) {
+        appendVertex_(si_->cloneState(tmp));
+        ++added;
+      }
+    }
+    si_->freeState(tmp);
+    return added;
+  }
+
+  void syncEndpointDists_(const ob::State* end_state, std::size_t from_idx,
+                          std::vector<double>& out_dists) const {
     const std::size_t n = vertices_.size();
-    out_dists.assign(n, std::numeric_limits<double>::infinity());
-    if (n == 0) return links;
+    if (out_dists.size() < n) {
+      out_dists.resize(n, std::numeric_limits<double>::infinity());
+    }
+    for (std::size_t i = from_idx; i < n; ++i) {
+      if (vertex_valid_[i]) {
+        out_dists[i] = si_->distance(end_state, vertices_[i]);
+      }
+    }
+  }
+
+  void connectRange_(const ob::State* end_state, std::size_t begin_idx,
+                     int k_conn, const ob::PlannerTerminationCondition& ptc,
+                     std::vector<double>& out_dists,
+                     std::vector<QueryLink>& links) const {
+    const std::size_t n = vertices_.size();
+    if (out_dists.size() < n) {
+      out_dists.resize(n, std::numeric_limits<double>::infinity());
+    }
+    if (begin_idx >= n) return;
 
     std::vector<std::pair<double, int>> cands;
-    cands.reserve(n);
-    for (std::size_t i = 0; i < n; ++i) {
+    cands.reserve(n - begin_idx);
+    for (std::size_t i = begin_idx; i < n; ++i) {
       if (!vertex_valid_[i]) continue;
       const double d = si_->distance(end_state, vertices_[i]);
       out_dists[i] = d;
       cands.emplace_back(d, static_cast<int>(i));
     }
     const std::size_t limit = std::min<std::size_t>(
-        cands.size(), static_cast<std::size_t>(3 * k_conn));
+        cands.size(), static_cast<std::size_t>(4 * k_conn));
     if (cands.size() > limit) {
       std::partial_sort(cands.begin(), cands.begin() + limit, cands.end());
       cands.resize(limit);
@@ -675,15 +860,26 @@ class DiversePRM : public ob::Planner {
       std::sort(cands.begin(), cands.end());
     }
 
+    int added = 0;
     for (const auto& [d, v] : cands) {
-      if (ptc() || static_cast<int>(links.size()) >= k_conn) break;
+      if (ptc() || added >= k_conn) break;
       if (si_->checkMotion(end_state, vertices_[v])) {
         links.push_back(QueryLink{v, d});
+        ++added;
       }
     }
+  }
+
+  auto connectEndpoint_(const ob::State* end_state, int k_conn,
+                        const ob::PlannerTerminationCondition& ptc,
+                        std::vector<double>& out_dists)
+      -> std::vector<QueryLink> {
+    std::vector<QueryLink> links;
+    out_dists.assign(vertices_.size(), std::numeric_limits<double>::infinity());
+    connectRange_(end_state, 0, k_conn, ptc, out_dists, links);
 
     if (links.empty() && !ptc() &&
-        static_cast<int>(vertices_.size()) < kNumSamples + 128) {
+        static_cast<int>(vertices_.size()) < kMaxVertices) {
       auto sampler = si_->allocStateSampler();
       ob::State* tmp = si_->allocState();
       for (double sigma : {0.15, 0.35, 0.75}) {
@@ -693,7 +889,7 @@ class DiversePRM : public ob::Planner {
           if (!si_->checkMotion(end_state, tmp)) continue;
           const int bid = static_cast<int>(vertices_.size());
           const double d = si_->distance(end_state, tmp);
-          appendBridgeVertex_(si_->cloneState(tmp));
+          appendVertex_(si_->cloneState(tmp));
           out_dists.push_back(d);
           links.push_back(QueryLink{bid, d});
         }
@@ -711,7 +907,7 @@ class DiversePRM : public ob::Planner {
                   const std::vector<uint8_t>& v_blocked,
                   const std::vector<uint8_t>& e_blocked,
                   const ob::OptimizationObjective* custom_obj, double max_cost,
-                  const ob::PlannerTerminationCondition& ptc,
+                  int max_repairs, const ob::PlannerTerminationCondition& ptc,
                   std::vector<int>& out_nodes) {
     const int n = static_cast<int>(vertices_.size());
     const int src = n;
@@ -733,7 +929,8 @@ class DiversePRM : public ob::Planner {
     parent_edge_.resize(static_cast<std::size_t>(n + 2));
     closed_.resize(static_cast<std::size_t>(n + 2));
 
-    for (int repair = 0; repair < kMaxLazyRepairs && !ptc(); ++repair) {
+    for (int repair = 0; (max_repairs <= 0 || repair < max_repairs) && !ptc();
+         ++repair) {
       std::fill(g_score_.begin(), g_score_.end(),
                 std::numeric_limits<double>::infinity());
       std::fill(parent_.begin(), parent_.end(), -1);
@@ -819,7 +1016,10 @@ class DiversePRM : public ob::Planner {
         const bool ok = si_->checkMotion(vertices_[ed.u], vertices_[ed.v]);
         ed.validated_epoch = env_epoch_;
         ed.valid = ok ? 1 : 0;
-        if (!ok) all_ok = false;
+        if (!ok) {
+          all_ok = false;
+          break;
+        }
       }
 
       if (all_ok) {
@@ -953,6 +1153,119 @@ class DiversePRM : public ob::Planner {
     if (mid != nullptr) si_->freeState(mid);
   }
 
+  /// Coordinate-wise partial shortcut (Geraerts & Overmars, IJRR 2007):
+  /// recursively bisects coordinate ranges on each interior vertex to snap
+  /// unobstructed DOFs onto the chord without moving DOFs bent around
+  /// obstacles, preserving constraint satisfaction and homotopy class.
+  void partialShortcut_(StateVec& path,
+                        const ob::OptimizationObjective* custom_obj,
+                        const std::vector<StateVec>* accepted_samples,
+                        const ob::PlannerTerminationCondition& ptc) const {
+    const ob::RealVectorStateSpace* rspace = realSpace_();
+    if (rspace == nullptr || path.vec().size() < 3) return;
+    const std::size_t dim = rspace->getDimension();
+    if (dim < 2) return;
+
+    ob::State* cand = si_->allocState();
+
+    auto pull_vertex = [&](std::size_t idx, const std::vector<double>& target,
+                           bool require_shorter) {
+      auto& cur = path.vec();
+      const ob::State* prev = cur[idx - 1];
+      const ob::State* next = cur[idx + 1];
+
+      auto try_block = [&](auto&& self, std::size_t lo,
+                           std::size_t hi) -> void {
+        if (lo >= hi || ptc()) return;
+        const double* cur_v = realValues_(cur[idx]);
+        double max_diff = 0.0;
+        for (std::size_t j = lo; j < hi; ++j) {
+          max_diff = std::max(max_diff, std::abs(target[j] - cur_v[j]));
+        }
+        if (max_diff <= 1e-3) return;
+
+        si_->copyState(cand, cur[idx]);
+        double* cv = realValues_(cand);
+        for (std::size_t j = lo; j < hi; ++j) cv[j] = target[j];
+
+        bool ok = projectOnManifold_(cand) && si_->isValid(cand);
+        if (ok && (require_shorter || custom_obj != nullptr)) {
+          const double old_c = motionCost_(prev, cur[idx], custom_obj) +
+                               motionCost_(cur[idx], next, custom_obj);
+          const double new_c = motionCost_(prev, cand, custom_obj) +
+                               motionCost_(cand, next, custom_obj);
+          if (require_shorter ? (new_c >= old_c - 1e-4)
+                              : (new_c > old_c + 1e-4)) {
+            ok = false;
+          }
+        }
+        if (ok) {
+          ok = si_->checkMotion(prev, cand) && si_->checkMotion(cand, next);
+        }
+        if (ok && accepted_samples != nullptr) {
+          for (const auto& acc : *accepted_samples) {
+            const auto& av = acc.vec();
+            if (av.size() >= 3 && si_->checkMotion(cand, av[av.size() / 2])) {
+              ok = false;
+              break;
+            }
+          }
+        }
+        if (ok) {
+          si_->copyState(cur[idx], cand);
+          return;
+        }
+        if (hi - lo == 1) return;
+        const std::size_t mid = lo + (hi - lo) / 2;
+        self(self, lo, mid);
+        self(self, mid, hi);
+      };
+
+      try_block(try_block, 0, dim);
+    };
+
+    // Pass 1: pull unobstructed coordinates onto the global start->goal chord.
+    {
+      const auto& cur = path.vec();
+      std::vector<double> cum(cur.size(), 0.0);
+      for (std::size_t i = 1; i < cur.size(); ++i) {
+        cum[i] = cum[i - 1] + si_->distance(cur[i - 1], cur[i]);
+      }
+      const double total = cum.back();
+      const double* s0 = realValues_(cur.front());
+      const double* s1 = realValues_(cur.back());
+      std::vector<double> target(dim);
+      for (std::size_t idx = 1; idx + 1 < cur.size() && !ptc(); ++idx) {
+        const double frac = (total > 1e-9)
+                                ? (cum[idx] / total)
+                                : static_cast<double>(idx) /
+                                      static_cast<double>(cur.size() - 1);
+        for (std::size_t j = 0; j < dim; ++j) {
+          target[j] = s0[j] + frac * (s1[j] - s0[j]);
+        }
+        pull_vertex(idx, target, false);
+      }
+    }
+
+    // Remove vertices that became redundant once unneeded DOFs straightened.
+    if (!ptc()) shortcutPath_(path, 1, accepted_samples);
+
+    // Pass 2: tighten remaining bends onto the neighbor chord.
+    if (!ptc() && path.vec().size() >= 3) {
+      std::vector<double> target(dim);
+      for (std::size_t idx = 1; idx + 1 < path.vec().size() && !ptc(); ++idx) {
+        const double* p_v = realValues_(path.vec()[idx - 1]);
+        const double* n_v = realValues_(path.vec()[idx + 1]);
+        for (std::size_t j = 0; j < dim; ++j) {
+          target[j] = 0.5 * (p_v[j] + n_v[j]);
+        }
+        pull_vertex(idx, target, true);
+      }
+    }
+
+    si_->freeState(cand);
+  }
+
   /// Pure O(1)-per-pair distance blocking (Voss et al., ICRA 2015) over
   /// precomputed vertex-to-anchor distances — zero motion checks or
   /// virtual distance calls inside the edge loop.
@@ -1008,6 +1321,8 @@ class DiversePRM : public ob::Planner {
   }
 
   const ob::ConstrainedStateSpace* css_ = nullptr;
+  ob::State* cached_goal_ = nullptr;
+  ompl::RNG rng_;
   bool roadmap_built_ = false;
   uint64_t env_epoch_ = 1;
   uint64_t vertices_epoch_ = 0;
