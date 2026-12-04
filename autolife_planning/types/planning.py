@@ -65,6 +65,7 @@ class PlannerConfig:
             "prmstar",
             "lazyprm",
             "lazyprmstar",
+            "diverse_prm",
             "spars",
             "spars2",
             # Exploration-based

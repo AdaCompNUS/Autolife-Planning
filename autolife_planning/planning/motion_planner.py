@@ -543,6 +543,50 @@ class MotionPlanner:
             result.path_cost,
         )
 
+    def plan_diverse(
+        self,
+        start: np.ndarray,
+        goal: np.ndarray,
+        max_paths: int = 4,
+        time_limit: float | None = None,
+    ) -> list[PlanningResult]:
+        """Plan up to ``max_paths`` topologically distinct collision-free paths."""
+        start = np.asarray(start, dtype=np.float64)
+        goal = np.asarray(goal, dtype=np.float64)
+
+        if len(start) != self._ndof:
+            raise ValueError(f"start has {len(start)} DOF, expected {self._ndof}")
+        if len(goal) != self._ndof:
+            raise ValueError(f"goal has {len(goal)} DOF, expected {self._ndof}")
+
+        if not self._planner.validate(start):
+            return [PlanningResult(PlanningStatus.INVALID_START, None, 0, float("inf"))]
+        if not self._planner.validate(goal):
+            return [PlanningResult(PlanningStatus.INVALID_GOAL, None, 0, float("inf"))]
+
+        if time_limit is None:
+            time_limit = self._config.time_limit
+
+        raw = self._planner.plan_diverse(
+            start,
+            goal,
+            int(max_paths),
+            float(time_limit),
+            self._config.simplify,
+            self._config.interpolate,
+            self._config.resolution,
+        )
+        return [
+            PlanningResult(
+                PlanningStatus.SUCCESS,
+                np.array(r.path),
+                r.planning_time_ns,
+                r.path_cost,
+            )
+            for r in raw
+            if r.solved
+        ]
+
     def simplify_path(self, path: np.ndarray, time_limit: float = 1.0) -> np.ndarray:
         """Run OMPL's shortcut-based path simplifier on ``path``.
 

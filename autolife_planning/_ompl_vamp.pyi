@@ -409,6 +409,19 @@ class OmplVampPlanner:
         """
         ...
 
+    def plan_diverse(
+        self,
+        start: NDArray[np.float64],
+        goal: NDArray[np.float64],
+        max_paths: int = 4,
+        time_limit: float = 10.0,
+        simplify: bool = True,
+        interpolate: bool = True,
+        resolution: float = 64.0,
+    ) -> list[PlanResult]:
+        """Plan up to ``max_paths`` topologically distinct paths with DiversePRM."""
+        ...
+
     def set_full_body(self) -> None:
         """Switch back to full-body planning (24 DOF).
 
