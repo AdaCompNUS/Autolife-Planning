@@ -2,10 +2,12 @@
  * OMPL + VAMP Python extension — nanobind bindings.
  *
  * The actual planner, validity checkers, constraint primitives, and
- * persistent diverse PRM live in self-contained internal headers
+ * pinocchio robot loader live in self-contained internal headers
  * under this directory.  This file is intentionally kept thin: it
  * only imports those headers and exposes the C++ API to Python via
- * nanobind.
+ * nanobind.  If you find yourself adding more than a few lines of
+ * non-binding code here, that's a sign it belongs in one of the
+ * internal headers instead.
  */
 
 #include <nanobind/eigen/dense.h>
@@ -17,14 +19,9 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
-#include "diverse_prm.hpp"
 #include "planner.hpp"
 
 namespace nb = nanobind;
-using autolife::DiversePlanResult;
-using autolife::DiversePrmConfig;
-using autolife::DiversePrmPlanner;
-using autolife::MimicRule;
 using autolife::OmplVampPlanner;
 using autolife::PlanResult;
 
@@ -99,6 +96,11 @@ NB_MODULE(_ompl_vamp, m) {
            nb::arg("planner_name") = "rrtc", nb::arg("time_limit") = 10.0,
            nb::arg("simplify") = true, nb::arg("interpolate") = true,
            nb::arg("resolution") = 64.0)
+      .def("plan_diverse", &OmplVampPlanner::plan_diverse, nb::arg("start"),
+           nb::arg("goal"), nb::arg("max_paths") = 4,
+           nb::arg("time_limit") = 10.0, nb::arg("simplify") = true,
+           nb::arg("interpolate") = true, nb::arg("resolution") = 64.0,
+           nb::call_guard<nb::gil_scoped_release>())
       .def("simplify_path", &OmplVampPlanner::simplify_path, nb::arg("path"),
            nb::arg("time_limit") = 1.0)
       .def("interpolate_path", &OmplVampPlanner::interpolate_path,
@@ -124,105 +126,4 @@ NB_MODULE(_ompl_vamp, m) {
       .def("set_subgroup", &OmplVampPlanner::set_subgroup,
            nb::arg("active_indices"), nb::arg("frozen_config"))
       .def("set_full_body", &OmplVampPlanner::set_full_body);
-
-  nb::class_<MimicRule>(m, "MimicRule")
-      .def(nb::init<>())
-      .def(nb::init<int, int, float, float>(), nb::arg("follower_full_idx"),
-           nb::arg("leader_active_idx"), nb::arg("multiplier") = 1.0f,
-           nb::arg("offset") = 0.0f)
-      .def_rw("follower_full_idx", &MimicRule::follower_full_idx)
-      .def_rw("leader_active_idx", &MimicRule::leader_active_idx)
-      .def_rw("multiplier", &MimicRule::multiplier)
-      .def_rw("offset", &MimicRule::offset);
-
-  nb::class_<DiversePrmConfig>(m, "DiversePrmConfig")
-      .def(nb::init<>())
-      .def_rw("num_samples", &DiversePrmConfig::num_samples)
-      .def_rw("k_neighbors", &DiversePrmConfig::k_neighbors)
-      .def_rw("max_paths", &DiversePrmConfig::max_paths)
-      .def_rw("min_frechet_xy", &DiversePrmConfig::min_frechet_xy)
-      .def_rw("min_frechet_body", &DiversePrmConfig::min_frechet_body)
-      .def_rw("block_radius", &DiversePrmConfig::block_radius)
-      .def_rw("max_detour_ratio", &DiversePrmConfig::max_detour_ratio)
-      .def_rw("uvd_samples", &DiversePrmConfig::uvd_samples)
-      .def_rw("shortcut_passes", &DiversePrmConfig::shortcut_passes)
-      .def_rw("check_resolution", &DiversePrmConfig::check_resolution)
-      .def_rw("max_block_attempts", &DiversePrmConfig::max_block_attempts)
-      .def_rw("max_lazy_repairs", &DiversePrmConfig::max_lazy_repairs)
-      .def_rw("num_threads", &DiversePrmConfig::num_threads)
-      .def_rw("seed", &DiversePrmConfig::seed)
-      .def_rw("require_uvd_distinct", &DiversePrmConfig::require_uvd_distinct)
-      .def_rw("num_particles", &DiversePrmConfig::num_particles)
-      .def_rw("clearance_margin", &DiversePrmConfig::clearance_margin)
-      .def_rw("clearance_weight", &DiversePrmConfig::clearance_weight);
-
-  nb::class_<DiversePlanResult>(m, "DiversePlanResult")
-      .def_ro("solved", &DiversePlanResult::solved)
-      .def_ro("paths", &DiversePlanResult::paths)
-      .def_ro("path_costs", &DiversePlanResult::path_costs)
-      .def_ro("particle_paths", &DiversePlanResult::particle_paths)
-      .def_ro("particle_groups", &DiversePlanResult::particle_groups)
-      .def_ro("planning_time_ns", &DiversePlanResult::planning_time_ns)
-      .def_ro("roadmap_nodes", &DiversePlanResult::roadmap_nodes)
-      .def_ro("valid_nodes", &DiversePlanResult::valid_nodes)
-      .def_ro("edges_validated", &DiversePlanResult::edges_validated)
-      .def_ro("lazy_iterations", &DiversePlanResult::lazy_iterations);
-
-  nb::class_<DiversePrmPlanner>(m, "DiversePrmPlanner")
-      .def(
-          nb::init<>(),
-          "Create a persistent lazy diverse PRM planner (Autolife, VAMP AVX2).")
-      .def(
-          "set_distance_grid",
-          [](DiversePrmPlanner& planner, const Field& distances,
-             const std::array<float, 3>& origin,
-             const std::array<float, 3>& spacing,
-             std::optional<Field> without_floor) {
-            if (without_floor)
-              for (std::size_t axis = 0; axis < 3; ++axis)
-                if (without_floor->shape(axis) != distances.shape(axis))
-                  throw std::invalid_argument(
-                      "set_distance_grid: without_floor must have the shape "
-                      "of distances.");
-            planner.set_distance_grid(
-                in_place(distances),
-                without_floor ? in_place(*without_floor) : nullptr,
-                {distances.shape(0), distances.shape(1), distances.shape(2)},
-                origin, spacing);
-          },
-          nb::arg("distances"), nb::arg("origin"), nb::arg("spacing"),
-          nb::arg("without_floor") = nb::none())
-      .def("remove_distance_grid", &DiversePrmPlanner::remove_distance_grid)
-      .def("has_distance_grid", &DiversePrmPlanner::has_distance_grid)
-      .def("add_sphere", &DiversePrmPlanner::add_sphere, nb::arg("center"),
-           nb::arg("radius"))
-      .def("clear_environment", &DiversePrmPlanner::clear_environment)
-      .def("dimension", &DiversePrmPlanner::dimension)
-      .def_static("default_joint_limits",
-                  &DiversePrmPlanner::default_joint_limits)
-      .def("joint_limits", &DiversePrmPlanner::joint_limits)
-      .def("set_joint_limits", &DiversePrmPlanner::set_joint_limits,
-           nb::arg("lower"), nb::arg("upper"))
-      .def("set_subgroup", &DiversePrmPlanner::set_subgroup,
-           nb::arg("active_indices"), nb::arg("frozen_config"),
-           nb::arg("mimic_rules") = std::vector<MimicRule>{},
-           nb::arg("periodic_active_indices") = std::vector<int>{},
-           nb::arg("joint_weights") = std::vector<double>{},
-           nb::arg("base_xy_indices") = std::array<int, 2>{0, 1})
-      .def("set_full_body", &DiversePrmPlanner::set_full_body,
-           nb::arg("periodic_active_indices") = std::vector<int>{},
-           nb::arg("joint_weights") = std::vector<double>{},
-           nb::arg("base_xy_indices") = std::array<int, 2>{0, 1})
-      .def("reset_roadmap", &DiversePrmPlanner::reset_roadmap)
-      .def("validate", &DiversePrmPlanner::validate, nb::arg("config"))
-      .def("validate_batch", &DiversePrmPlanner::validate_batch,
-           nb::arg("configs"), nb::arg("num_threads") = 1,
-           nb::call_guard<nb::gil_scoped_release>())
-      .def("validate_edge", &DiversePrmPlanner::validate_edge_py, nb::arg("a"),
-           nb::arg("b"), nb::arg("resolution") = 64,
-           nb::call_guard<nb::gil_scoped_release>())
-      .def("plan_diverse", &DiversePrmPlanner::plan_diverse, nb::arg("start"),
-           nb::arg("goal"), nb::arg("config") = DiversePrmConfig{},
-           nb::arg("home_config") = nb::none(),
-           nb::call_guard<nb::gil_scoped_release>());
 }
