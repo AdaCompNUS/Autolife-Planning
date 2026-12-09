@@ -867,11 +867,16 @@ class OmplVampPlanner {
       -> std::pair<ob::SpaceInformationPtr, ob::StateSpacePtr> {
     ob::StateSpacePtr active_space = space_;
     ob::SpaceInformationPtr si;
+    std::shared_ptr<FastProjectedStateSpace> css;
     if (constrained) {
-      auto intersection = std::make_shared<ob::ConstraintIntersection>(
-          static_cast<unsigned int>(active_dim_), constraints_);
-      auto css =
-          std::make_shared<ob::ProjectedStateSpace>(space_, intersection);
+      ob::ConstraintPtr active_constraint =
+          (constraints_.size() == 1)
+              ? constraints_.front()
+              : std::static_pointer_cast<ob::Constraint>(
+                    std::make_shared<FastConstraintIntersection>(
+                        static_cast<unsigned int>(active_dim_), constraints_));
+      css =
+          std::make_shared<FastProjectedStateSpace>(space_, active_constraint);
       auto csi = std::make_shared<ob::ConstrainedSpaceInformation>(css);
       css->setup();
       si = csi;
@@ -880,20 +885,26 @@ class OmplVampPlanner {
       si = std::make_shared<ob::SpaceInformation>(space_);
     }
 
+    std::shared_ptr<VampBatchValidityChecker> checker;
     if (is_subgroup_) {
-      si->setStateValidityChecker(std::make_shared<SubgroupValidityChecker>(
-          si, env_, active_indices_, frozen_config_));
+      checker = std::make_shared<SubgroupValidityChecker>(
+          si, env_, active_indices_, frozen_config_);
+      si->setStateValidityChecker(checker);
       if (!constrained) {
         si->setMotionValidator(std::make_shared<SubgroupMotionValidator>(
             si, env_, active_indices_, frozen_config_));
       }
     } else {
-      si->setStateValidityChecker(
-          std::make_shared<AutolifeValidityChecker>(si, env_));
+      checker = std::make_shared<AutolifeValidityChecker>(si, env_);
+      si->setStateValidityChecker(checker);
       if (!constrained) {
         si->setMotionValidator(
             std::make_shared<AutolifeMotionValidator>(si, env_));
       }
+    }
+    if (constrained) {
+      si->setMotionValidator(std::make_shared<ConstrainedVampMotionValidator>(
+          si, *css, checker.get()));
     }
     si->setup();
     return {si, active_space};
@@ -952,14 +963,18 @@ class OmplVampPlanner {
     for (auto* s : states) stsp->freeState(s);
     states.clear();
     states.push_back(snap.front());
+    const auto* fps = dynamic_cast<const FastProjectedStateSpace*>(stsp.get());
     for (std::size_t i = 1; i < snap.size(); ++i) {
       double d = stsp->distance(snap[i - 1], snap[i]);
       int n = std::max(1, static_cast<int>(std::ceil(d * resolution)));
-      for (int k = 1; k < n; ++k) {
-        auto* tmp = stsp->allocState();
-        stsp->interpolate(snap[i - 1], snap[i], static_cast<double>(k) / n,
-                          tmp);
-        states.push_back(tmp);
+      if (fps == nullptr ||
+          !fps->densifyEdge(snap[i - 1], snap[i], n, states)) {
+        for (int k = 1; k < n; ++k) {
+          auto* tmp = stsp->allocState();
+          stsp->interpolate(snap[i - 1], snap[i], static_cast<double>(k) / n,
+                            tmp);
+          states.push_back(tmp);
+        }
       }
       states.push_back(snap[i]);
     }

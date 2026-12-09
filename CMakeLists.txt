@@ -137,7 +137,7 @@ add_subdirectory(third_party/ompl EXCLUDE_FROM_ALL)
 
 # ── OMPL + VAMP extension ────────────────────────────────────────────
 
-nanobind_add_module(_ompl_vamp
+nanobind_add_module(_ompl_vamp NOMINSIZE
     ext/ompl_vamp/ompl_vamp_ext.cpp
 )
 
@@ -169,7 +169,7 @@ install(TARGETS _ompl_vamp LIBRARY DESTINATION autolife_planning)
 
 file(GLOB_RECURSE TOPPRA_SOURCES "ext/time_parameterization/toppra/*.cpp")
 
-nanobind_add_module(_time_parameterization
+nanobind_add_module(_time_parameterization NOMINSIZE
     ${TOPPRA_SOURCES}
     ext/time_parameterization/time_parameterization_ext.cpp
 )
