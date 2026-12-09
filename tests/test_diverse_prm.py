@@ -139,3 +139,110 @@ def test_diverse_prm_with_compiled_constraints():
         max_err = max(abs(float(res_fn(q))) for q in r.path)
         assert max_err < 1e-2, f"Constraint residual {max_err:.3e} exceeded tolerance"
         assert all(planner.validate(q) for q in r.path)
+
+
+def test_diverse_prm_constrained_cached_geodesic_revalidation():
+    """Constrained DiversePRM caches geodesics and revalidates them accurately across ESDF updates."""
+    from autolife_planning.autolife import HOME_JOINTS
+    from autolife_planning.planning import Constraint, create_planner
+    from autolife_planning.types import PlannerConfig
+
+    q = ca.SX.sym("q", 3)
+    res_expr = ca.vertcat(q[2] - 0.2 * ca.sin(q[0]))
+    constraint = Constraint(residual=res_expr, q_sym=q, name="diverse_sin_theta")
+    res_fn = ca.Function("diverse_sin_res", [q], [res_expr])
+
+    cfg = PlannerConfig(
+        planner_name="diverse_prm",
+        time_limit=5.0,
+        joint_limits={
+            "Joint_Virtual_X": (0.4, 5.5),
+            "Joint_Virtual_Y": (0.4, 3.5),
+            "Joint_Virtual_Theta": (-np.pi, np.pi),
+        },
+    )
+    planner = create_planner(
+        "autolife_base",
+        config=cfg,
+        base_config=HOME_JOINTS,
+        constraints=[constraint],
+    )
+    start = np.array([1.0, 2.0, 0.2 * np.sin(1.0)], dtype=np.float64)
+    goal = np.array([4.8, 2.0, 0.2 * np.sin(4.8)], dtype=np.float64)
+
+    # 1. Open room: solves and populates persistent roadmap + geodesic caches.
+    sdf_open = _box_distance_grid()
+    planner.set_distance_grid(sdf_open, np.zeros(3), 0.1, without_floor=sdf_open)
+    open_paths = planner.plan_diverse(start, goal, max_paths=4)
+    assert len(open_paths) == 1
+    assert all(planner.validate(wp) for wp in open_paths[0].path)
+    assert max(float(np.linalg.norm(res_fn(wp))) for wp in open_paths[0].path) < 1e-3
+
+    # 2. Insert central pillar: cached geodesics must detect the new obstacle and find >=2 routes.
+    sdf_pillar = _box_distance_grid(
+        obstacle_slices=((slice(26, 33), slice(16, 24), slice(0, 24)),)
+    )
+    planner.set_distance_grid(sdf_pillar, np.zeros(3), 0.1, without_floor=sdf_pillar)
+    pillar_paths = planner.plan_diverse(start, goal, max_paths=4)
+    assert len(pillar_paths) >= 2
+    mid_ys = [float(np.mean(r.path[:, 1])) for r in pillar_paths]
+    assert min(mid_ys) < 1.9 and max(mid_ys) > 2.1
+    for r in pillar_paths:
+        assert r.success and r.path is not None
+        np.testing.assert_allclose(r.path[0], start, atol=1e-6)
+        np.testing.assert_allclose(r.path[-1], goal, atol=1e-6)
+        assert all(planner.validate(wp) for wp in r.path)
+        assert max(float(np.linalg.norm(res_fn(wp))) for wp in r.path) < 1e-3
+
+    # 3. Remove pillar again: previously invalidated edges must become usable again.
+    planner.set_distance_grid(sdf_open, np.zeros(3), 0.1, without_floor=sdf_open)
+    reopened_paths = planner.plan_diverse(start, goal, max_paths=4)
+    assert len(reopened_paths) == 1
+    assert all(planner.validate(wp) for wp in reopened_paths[0].path)
+    assert (
+        max(float(np.linalg.norm(res_fn(wp))) for wp in reopened_paths[0].path) < 1e-3
+    )
+
+
+def test_diverse_prm_multi_baffle_lazy_on_pop_fallback():
+    """Dense multi-baffle scene triggers Lazy-on-Pop A* fallback and returns valid constrained paths."""
+    from autolife_planning.autolife import HOME_JOINTS
+    from autolife_planning.planning import Constraint, create_planner
+    from autolife_planning.types import PlannerConfig
+
+    q = ca.SX.sym("q", 3)
+    res_expr = ca.vertcat(q[2] - 0.15 * ca.sin(q[0]))
+    constraint = Constraint(residual=res_expr, q_sym=q, name="baffle_sin_theta")
+    res_fn = ca.Function("baffle_sin_res", [q], [res_expr])
+
+    # Two overlapping baffle walls force dozens of PRM edges into collision.
+    sdf_baffle = _box_distance_grid(
+        shape=(80, 60, 26),
+        obstacle_slices=(
+            (slice(26, 30), slice(0, 40), slice(0, 24)),
+            (slice(50, 54), slice(20, 60), slice(0, 24)),
+        ),
+    )
+    cfg = PlannerConfig(
+        planner_name="diverse_prm",
+        time_limit=5.0,
+        joint_limits={
+            "Joint_Virtual_X": (0.5, 7.5),
+            "Joint_Virtual_Y": (0.5, 5.5),
+            "Joint_Virtual_Theta": (-np.pi, np.pi),
+        },
+    )
+    planner = create_planner(
+        "autolife_base",
+        config=cfg,
+        base_config=HOME_JOINTS,
+        constraints=[constraint],
+    )
+    planner.set_distance_grid(sdf_baffle, np.zeros(3), 0.1, without_floor=sdf_baffle)
+    start = np.array([1.2, 1.2, 0.15 * np.sin(1.2)], dtype=np.float64)
+    goal = np.array([6.6, 4.6, 0.15 * np.sin(6.6)], dtype=np.float64)
+
+    res = planner.plan_diverse(start, goal, max_paths=2)
+    assert len(res) >= 1 and res[0].success and res[0].path is not None
+    assert all(planner.validate(wp) for wp in res[0].path)
+    assert max(float(np.linalg.norm(res_fn(wp))) for wp in res[0].path) < 1e-3

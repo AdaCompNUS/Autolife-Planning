@@ -49,6 +49,8 @@
 #include <utility>
 #include <vector>
 
+#include "batch_interfaces.hpp"
+
 namespace autolife {
 
 namespace ob = ompl::base;
@@ -498,6 +500,14 @@ class DiversePRM : public ob::Planner {
     uint8_t valid = 0;
   };
 
+  struct EdgeGeodesic {
+    // 0 = uncomputed, 1 = complete projected points cached in ``pts``
+    // (coarse-to-fine order), 2 = manifold disconnected (independent of
+    // obstacles).
+    uint8_t state = 0;
+    std::vector<float> pts;
+  };
+
   struct AdjEntry {
     int neighbor = 0;
     int edge_id = 0;
@@ -647,6 +657,8 @@ class DiversePRM : public ob::Planner {
     vertices_.clear();
     vertex_valid_.clear();
     edges_.clear();
+    edge_invalid_epoch_.clear();
+    edge_geodesics_.clear();
     adj_.clear();
     roadmap_built_ = false;
     vertices_epoch_ = 0;
@@ -667,14 +679,39 @@ class DiversePRM : public ob::Planner {
     }
 
     auto sampler = si_->allocStateSampler();
-    ob::State* s = si_->allocState();
+    const auto* bsvc = dynamic_cast<const BatchStateValidityChecker*>(
+        si_->getStateValidityChecker().get());
+    const std::size_t batch_w = (bsvc != nullptr) ? bsvc->batchWidth() : 1;
+    std::vector<ob::State*> pool(batch_w, nullptr);
+    for (std::size_t i = 0; i < batch_w; ++i) pool[i] = si_->allocState();
+    std::vector<uint8_t> batch_ok(batch_w, 0);
+
     const auto weights = computeCoordWeights_(start, goal);
     const int max_attempts = kNumSamples * 25;
     vertices_.reserve(static_cast<std::size_t>(kNumSamples));
 
+    std::size_t queued = 0;
+    auto flush_pool = [&]() {
+      if (queued == 0) return;
+      if (bsvc != nullptr) {
+        bsvc->validateBatch(pool.data(), queued, batch_ok.data());
+      } else {
+        for (std::size_t i = 0; i < queued; ++i) {
+          batch_ok[i] = si_->isValid(pool[i]) ? 1 : 0;
+        }
+      }
+      for (std::size_t i = 0;
+           i < queued && static_cast<int>(vertices_.size()) < kNumSamples;
+           ++i) {
+        if (batch_ok[i]) vertices_.push_back(si_->cloneState(pool[i]));
+      }
+      queued = 0;
+    };
+
     for (int attempts = 0; static_cast<int>(vertices_.size()) < kNumSamples &&
                            attempts < max_attempts && !ptc();
          ++attempts) {
+      ob::State* s = pool[queued];
       bool on_manifold = false;
       if (!weights.empty() && rng_.uniform01() < 0.6) {
         on_manifold = sampleSparse_(start, goal, weights, s);
@@ -682,11 +719,13 @@ class DiversePRM : public ob::Planner {
         sampler->sampleUniform(s);
         on_manifold = isOnManifold_(s);
       }
-      if (on_manifold && si_->isValid(s)) {
-        vertices_.push_back(si_->cloneState(s));
+      if (on_manifold) {
+        ++queued;
+        if (queued == batch_w) flush_pool();
       }
     }
-    si_->freeState(s);
+    flush_pool();
+    for (ob::State* s : pool) si_->freeState(s);
 
     cached_goal_ = si_->cloneState(goal);
     vertex_valid_.assign(vertices_.size(), 1);
@@ -697,8 +736,15 @@ class DiversePRM : public ob::Planner {
 
   void revalidateVertices_() {
     if (vertices_epoch_ == env_epoch_) return;
-    for (std::size_t i = 0; i < vertices_.size(); ++i) {
-      vertex_valid_[i] = si_->isValid(vertices_[i]) ? 1 : 0;
+    if (const auto* bsvc = dynamic_cast<const BatchStateValidityChecker*>(
+            si_->getStateValidityChecker().get())) {
+      vertex_valid_.resize(vertices_.size());
+      bsvc->validateBatch(vertices_.data(), vertices_.size(),
+                          vertex_valid_.data());
+    } else {
+      for (std::size_t i = 0; i < vertices_.size(); ++i) {
+        vertex_valid_[i] = si_->isValid(vertices_[i]) ? 1 : 0;
+      }
     }
     vertices_epoch_ = env_epoch_;
   }
@@ -706,6 +752,8 @@ class DiversePRM : public ob::Planner {
   void buildKnnGraph_() {
     const std::size_t n = vertices_.size();
     edges_.clear();
+    edge_invalid_epoch_.clear();
+    edge_geodesics_.clear();
     adj_.assign(n, {});
     if (n < 2) return;
 
@@ -757,6 +805,8 @@ class DiversePRM : public ob::Planner {
       prev_v = v;
       const int eid = static_cast<int>(edges_.size());
       edges_.push_back(Edge{u, v, d, 0, 0});
+      edge_invalid_epoch_.push_back(0);
+      edge_geodesics_.emplace_back();
       adj_[u].push_back(AdjEntry{v, eid, d});
       adj_[v].push_back(AdjEntry{u, eid, d});
     }
@@ -785,6 +835,8 @@ class DiversePRM : public ob::Planner {
     for (const auto& [d, j] : dists) {
       const int eid = static_cast<int>(edges_.size());
       edges_.push_back(Edge{j, new_id, d, 0, 0});
+      edge_invalid_epoch_.push_back(0);
+      edge_geodesics_.emplace_back();
       adj_[j].push_back(AdjEntry{new_id, eid, d});
       adj_[new_id].push_back(AdjEntry{j, eid, d});
     }
@@ -798,12 +850,39 @@ class DiversePRM : public ob::Planner {
     if (target <= 0) return 0;
 
     auto sampler = si_->allocStateSampler();
-    ob::State* tmp = si_->allocState();
+    const auto* bsvc = dynamic_cast<const BatchStateValidityChecker*>(
+        si_->getStateValidityChecker().get());
+    const std::size_t batch_w = (bsvc != nullptr) ? bsvc->batchWidth() : 1;
+    std::vector<ob::State*> pool(batch_w, nullptr);
+    for (std::size_t i = 0; i < batch_w; ++i) pool[i] = si_->allocState();
+    std::vector<uint8_t> batch_ok(batch_w, 0);
+
     const auto weights = computeCoordWeights_(start, goal);
     const int max_attempts = target * 25;
     int added = 0;
+    std::size_t queued = 0;
+
+    auto flush_pool = [&]() {
+      if (queued == 0) return;
+      if (bsvc != nullptr) {
+        bsvc->validateBatch(pool.data(), queued, batch_ok.data());
+      } else {
+        for (std::size_t i = 0; i < queued; ++i) {
+          batch_ok[i] = si_->isValid(pool[i]) ? 1 : 0;
+        }
+      }
+      for (std::size_t i = 0; i < queued && added < target; ++i) {
+        if (batch_ok[i]) {
+          appendVertex_(si_->cloneState(pool[i]));
+          ++added;
+        }
+      }
+      queued = 0;
+    };
+
     for (int attempts = 0; added < target && attempts < max_attempts && !ptc();
          ++attempts) {
+      ob::State* tmp = pool[queued];
       bool on_manifold = false;
       if (!weights.empty() && rng_.uniform01() < 0.6) {
         on_manifold = sampleSparse_(start, goal, weights, tmp);
@@ -811,12 +890,13 @@ class DiversePRM : public ob::Planner {
         sampler->sampleUniform(tmp);
         on_manifold = isOnManifold_(tmp);
       }
-      if (on_manifold && si_->isValid(tmp)) {
-        appendVertex_(si_->cloneState(tmp));
-        ++added;
+      if (on_manifold) {
+        ++queued;
+        if (queued == batch_w) flush_pool();
       }
     }
-    si_->freeState(tmp);
+    flush_pool();
+    for (ob::State* s : pool) si_->freeState(s);
     return added;
   }
 
@@ -900,6 +980,150 @@ class DiversePRM : public ob::Planner {
     return links;
   }
 
+  bool validateEdge_(int eid, const GeodesicMotionValidator* gmv) {
+    auto& ed = edges_[eid];
+    if (ed.validated_epoch == env_epoch_) return ed.valid != 0;
+    bool ok = false;
+    if (gmv != nullptr) {
+      auto& eg = edge_geodesics_[eid];
+      if (eg.state == 1) {
+        ok = gmv->validateCachedGeodesic(eg.pts);
+      } else if (eg.state == 2) {
+        ok = false;
+      } else {
+        const auto st = gmv->checkAndRecordGeodesic(vertices_[ed.u],
+                                                    vertices_[ed.v], eg.pts);
+        if (st == GeodesicCheckStatus::kValid) {
+          eg.state = 1;
+          ok = true;
+        } else if (st == GeodesicCheckStatus::kManifoldFailed) {
+          eg.state = 2;
+          ok = false;
+        } else {
+          ok = false;
+        }
+      }
+    } else {
+      ok = si_->checkMotion(vertices_[ed.u], vertices_[ed.v]);
+    }
+    ed.validated_epoch = env_epoch_;
+    ed.valid = ok ? 1 : 0;
+    if (!ok) edge_invalid_epoch_[eid] = env_epoch_;
+    return ok;
+  }
+
+  /// Exact Lazy-on-Pop A* (Cohen et al., SoCS 2014): finds the shortest valid
+  /// path in a single graph pass, validating each candidate edge only when its
+  /// destination vertex is popped at minimum f-value.  Used as an exact
+  /// fallback when a dense obstacle barrier causes repeated LazySP restarts.
+  bool lazyOnPopAStar_(const ob::State* start, const ob::State* goal,
+                       const std::vector<QueryLink>& start_links,
+                       const std::vector<double>& dist_goal,
+                       const std::vector<uint8_t>& v_blocked,
+                       const std::vector<uint8_t>& e_blocked,
+                       const ob::OptimizationObjective* custom_obj,
+                       double max_cost, int max_invalid,
+                       const GeodesicMotionValidator* gmv,
+                       const ob::PlannerTerminationCondition& ptc,
+                       std::vector<int>& out_nodes) {
+    const int n = static_cast<int>(vertices_.size());
+    const int src = n;
+    const int dst = n + 1;
+    const bool use_heuristic = (custom_obj == nullptr);
+
+    struct EdgeCand {
+      double f;
+      double g;
+      int u;
+      int v;
+      int eid;
+      bool operator>(const EdgeCand& o) const { return f > o.f; }
+    };
+
+    const std::size_t nv2 = static_cast<std::size_t>(n + 2);
+    parent_.assign(nv2, -1);
+    parent_edge_.assign(nv2, -1);
+    closed_.assign(nv2, 0);
+
+    std::vector<EdgeCand> heap;
+    heap.reserve(static_cast<std::size_t>(n) * 4);
+    std::priority_queue<EdgeCand, std::vector<EdgeCand>, std::greater<EdgeCand>>
+        pq(std::greater<EdgeCand>(), std::move(heap));
+
+    closed_[src] = 1;
+    for (const auto& sl : start_links) {
+      const int v = sl.node;
+      if (v < 0 || v >= n || !vertex_valid_[v] || v_blocked[v]) continue;
+      const double w = motionCost_(start, vertices_[v], custom_obj);
+      const double f = w + (use_heuristic ? dist_goal[v] : 0.0);
+      if (f <= max_cost) pq.push(EdgeCand{f, w, src, v, -1});
+    }
+
+    int invalid_used = 0;
+    while (!pq.empty() && !ptc()) {
+      const EdgeCand cur = pq.top();
+      pq.pop();
+      if (cur.f > max_cost) return false;
+      if (closed_[cur.v]) continue;
+
+      if (cur.eid >= 0) {
+        const auto& ed = edges_[cur.eid];
+        if (ed.validated_epoch == env_epoch_) {
+          if (!ed.valid) continue;
+        } else {
+          if (!validateEdge_(cur.eid, gmv)) {
+            ++invalid_used;
+            if (max_invalid > 0 && invalid_used >= max_invalid) return false;
+            continue;
+          }
+        }
+      }
+
+      closed_[cur.v] = 1;
+      parent_[cur.v] = cur.u;
+      parent_edge_[cur.v] = cur.eid;
+
+      if (cur.v == dst) {
+        std::vector<int> rev_nodes;
+        for (int p = parent_[dst]; p != src && p >= 0; p = parent_[p]) {
+          rev_nodes.push_back(p);
+        }
+        std::reverse(rev_nodes.begin(), rev_nodes.end());
+        out_nodes = std::move(rev_nodes);
+        return true;
+      }
+
+      const double g_edge = goal_link_cost_[cur.v];
+      if (std::isfinite(g_edge)) {
+        const double cand_g = cur.g + g_edge;
+        if (cand_g <= max_cost) {
+          pq.push(EdgeCand{cand_g, cand_g, cur.v, dst, -1});
+        }
+      }
+
+      for (const auto& adj : adj_[cur.v]) {
+        const int nb = adj.neighbor;
+        const int neid = adj.edge_id;
+        if (closed_[nb] || !vertex_valid_[nb] || v_blocked[nb] ||
+            e_blocked[neid]) {
+          continue;
+        }
+        if (edge_invalid_epoch_[neid] == env_epoch_) continue;
+        const double w =
+            (custom_obj != nullptr)
+                ? custom_obj->motionCost(vertices_[cur.v], vertices_[nb])
+                      .value()
+                : adj.length;
+        const double cand_g = cur.g + w;
+        const double cand_f = cand_g + (use_heuristic ? dist_goal[nb] : 0.0);
+        if (cand_f <= max_cost) {
+          pq.push(EdgeCand{cand_f, cand_g, cur.v, nb, neid});
+        }
+      }
+    }
+    return false;
+  }
+
   bool lazyAStar_(const ob::State* start, const ob::State* goal,
                   const std::vector<QueryLink>& start_links,
                   const std::vector<QueryLink>& goal_links,
@@ -923,28 +1147,55 @@ class DiversePRM : public ob::Planner {
       }
     }
 
+    const auto* gmv = (css_ != nullptr)
+                          ? dynamic_cast<const GeodesicMotionValidator*>(
+                                si_->getMotionValidator().get())
+                          : nullptr;
+
     using PqItem = std::pair<double, int>;
-    g_score_.resize(static_cast<std::size_t>(n + 2));
-    parent_.resize(static_cast<std::size_t>(n + 2));
-    parent_edge_.resize(static_cast<std::size_t>(n + 2));
-    closed_.resize(static_cast<std::size_t>(n + 2));
+    const std::size_t nv2 = static_cast<std::size_t>(n + 2);
+    g_score_.resize(nv2);
+    parent_.resize(nv2);
+    parent_edge_.resize(nv2);
+    closed_.resize(nv2);
+    seen_stamp_.resize(nv2, 0);
 
-    for (int repair = 0; (max_repairs <= 0 || repair < max_repairs) && !ptc();
-         ++repair) {
-      std::fill(g_score_.begin(), g_score_.end(),
-                std::numeric_limits<double>::infinity());
-      std::fill(parent_.begin(), parent_.end(), -1);
-      std::fill(parent_edge_.begin(), parent_edge_.end(), -1);
-      std::fill(closed_.begin(), closed_.end(), 0);
+    std::vector<PqItem> pq_storage;
+    pq_storage.reserve(nv2 * 2);
 
-      std::priority_queue<PqItem, std::vector<PqItem>, std::greater<PqItem>> pq;
+    // Phase 1: LazySP for up to kLazySpThreshold repairs (minimal edge checks
+    // when the graph is mostly unobstructed).
+    static constexpr int kLazySpThreshold = 12;
+    const int sp_limit = (max_repairs > 0)
+                             ? std::min(max_repairs, kLazySpThreshold)
+                             : kLazySpThreshold;
+
+    for (int repair = 0; repair < sp_limit && !ptc(); ++repair) {
+      if (++search_stamp_ == 0) {
+        std::fill(seen_stamp_.begin(), seen_stamp_.end(), 0);
+        search_stamp_ = 1;
+      }
+      const uint32_t stamp = search_stamp_;
+
+      pq_storage.clear();
+      auto pq_cmp = std::greater<PqItem>{};
+      auto pq_push = [&](double f, int node) {
+        pq_storage.emplace_back(f, node);
+        std::push_heap(pq_storage.begin(), pq_storage.end(), pq_cmp);
+      };
+
+      seen_stamp_[src] = stamp;
       g_score_[src] = 0.0;
-      pq.emplace(0.0, src);
+      parent_[src] = -1;
+      parent_edge_[src] = -1;
+      closed_[src] = 0;
+      pq_push(0.0, src);
 
       bool reached = false;
-      while (!pq.empty()) {
-        const auto [f_cur, u] = pq.top();
-        pq.pop();
+      while (!pq_storage.empty()) {
+        std::pop_heap(pq_storage.begin(), pq_storage.end(), pq_cmp);
+        const auto [f_cur, u] = pq_storage.back();
+        pq_storage.pop_back();
         if (f_cur > max_cost) break;
         if (closed_[u]) continue;
         closed_[u] = 1;
@@ -957,12 +1208,14 @@ class DiversePRM : public ob::Planner {
             const int v = sl.node;
             if (v < 0 || v >= n || !vertex_valid_[v] || v_blocked[v]) continue;
             const double w = motionCost_(start, vertices_[v], custom_obj);
-            if (w < g_score_[v]) {
+            if (seen_stamp_[v] != stamp || w < g_score_[v]) {
+              seen_stamp_[v] = stamp;
               g_score_[v] = w;
               parent_[v] = src;
               parent_edge_[v] = -1;
+              closed_[v] = 0;
               const double h = use_heuristic ? dist_goal[v] : 0.0;
-              pq.emplace(w + h, v);
+              pq_push(w + h, v);
             }
           }
           continue;
@@ -971,11 +1224,13 @@ class DiversePRM : public ob::Planner {
         const double g_edge = goal_link_cost_[u];
         if (std::isfinite(g_edge)) {
           const double cand_g = g_score_[u] + g_edge;
-          if (cand_g < g_score_[dst]) {
+          if (seen_stamp_[dst] != stamp || cand_g < g_score_[dst]) {
+            seen_stamp_[dst] = stamp;
             g_score_[dst] = cand_g;
             parent_[dst] = u;
             parent_edge_[dst] = -1;
-            pq.emplace(cand_g, dst);
+            closed_[dst] = 0;
+            pq_push(cand_g, dst);
           }
         }
 
@@ -983,19 +1238,20 @@ class DiversePRM : public ob::Planner {
           const int v = adj.neighbor;
           const int eid = adj.edge_id;
           if (!vertex_valid_[v] || v_blocked[v] || e_blocked[eid]) continue;
-          const auto& ed = edges_[eid];
-          if (ed.validated_epoch == env_epoch_ && ed.valid == 0) continue;
+          if (edge_invalid_epoch_[eid] == env_epoch_) continue;
           const double w =
               (custom_obj != nullptr)
                   ? custom_obj->motionCost(vertices_[u], vertices_[v]).value()
                   : adj.length;
           const double cand_g = g_score_[u] + w;
-          if (cand_g < g_score_[v]) {
+          if (seen_stamp_[v] != stamp || cand_g < g_score_[v]) {
+            seen_stamp_[v] = stamp;
             g_score_[v] = cand_g;
             parent_[v] = u;
             parent_edge_[v] = eid;
+            closed_[v] = 0;
             const double h = use_heuristic ? dist_goal[v] : 0.0;
-            pq.emplace(cand_g + h, v);
+            pq_push(cand_g + h, v);
           }
         }
       }
@@ -1011,12 +1267,7 @@ class DiversePRM : public ob::Planner {
 
       bool all_ok = true;
       for (int eid : rev_edges) {
-        auto& ed = edges_[eid];
-        if (ed.validated_epoch == env_epoch_) continue;
-        const bool ok = si_->checkMotion(vertices_[ed.u], vertices_[ed.v]);
-        ed.validated_epoch = env_epoch_;
-        ed.valid = ok ? 1 : 0;
-        if (!ok) {
+        if (!validateEdge_(eid, gmv)) {
           all_ok = false;
           break;
         }
@@ -1028,7 +1279,16 @@ class DiversePRM : public ob::Planner {
         return true;
       }
     }
-    return false;
+
+    if (ptc()) return false;
+    if (max_repairs > 0 && max_repairs <= sp_limit) return false;
+
+    // Phase 2: Exact Lazy-on-Pop A* avoids O(R * E) repeated graph restarts
+    // when an obstacle wall invalidates dozens or hundreds of roadmap edges.
+    const int rem_invalid = (max_repairs > 0) ? (max_repairs - sp_limit) : 0;
+    return lazyOnPopAStar_(start, goal, start_links, dist_goal, v_blocked,
+                           e_blocked, custom_obj, max_cost, rem_invalid, gmv,
+                           ptc, out_nodes);
   }
 
   auto nodesToStates_(const ob::State* start, const ob::State* goal,
@@ -1329,12 +1589,16 @@ class DiversePRM : public ob::Planner {
   std::vector<ob::State*> vertices_;
   std::vector<uint8_t> vertex_valid_;
   std::vector<Edge> edges_;
+  std::vector<uint64_t> edge_invalid_epoch_;
+  std::vector<EdgeGeodesic> edge_geodesics_;
   std::vector<std::vector<AdjEntry>> adj_;
   std::vector<double> goal_link_cost_;
   std::vector<double> g_score_;
   std::vector<int> parent_;
   std::vector<int> parent_edge_;
   std::vector<uint8_t> closed_;
+  std::vector<uint32_t> seen_stamp_;
+  uint32_t search_stamp_ = 0;
 };
 
 }  // namespace autolife
