@@ -9,8 +9,9 @@
  *    body pinned to ``frozen_config`` for every collision check.
  *
  * The planner exposes a uniform Python-friendly API:
- * ``add_pointcloud`` / ``add_sphere`` / ``clear_environment`` build
- * the obstacle environment, ``plan(start, goal, ...)`` runs OMPL,
+ * ``add_pointcloud`` / ``set_distance_grid`` / ``add_sphere`` /
+ * ``clear_environment`` build the obstacle environment,
+ * ``plan(start, goal, ...)`` runs OMPL,
  * ``set_joint_limits(...)`` overrides the joint ranges it samples, and
  * ``validate(...)``, ``dimension()``, ``lower_bounds()``,
  * and ``upper_bounds()`` round out the surface.  Waypoints and points
@@ -32,6 +33,7 @@
 
 #include "compiled_constraint.hpp"
 #include "compiled_cost.hpp"
+#include "diverse_prm.hpp"
 #include "validity.hpp"
 // OMPL — informed trees
 #include <ompl/geometric/planners/informedtrees/ABITstar.h>
@@ -145,6 +147,59 @@ class OmplVampPlanner {
 
   bool has_pointcloud() const { return !float_env_.pointclouds.empty(); }
 
+  /// Set the scene distance grid: signed distances (m, positive in free
+  /// space) at ``size`` lattice points from ``origin`` with ``spacing``,
+  /// row-major with the z index contiguous.  ``distances`` and
+  /// ``without_floor`` (null, or of the same size) point at the values,
+  /// which the planner reads in place, without a copy: they must be finite
+  /// and change only between queries; the shared pointers keep them alive.
+  /// ``without_floor`` is the same scene without the support floor.  The
+  /// robot code checks the chassis (Link_Ground_Vehicle) against it, so the
+  /// chassis may rest on the floor while every other link collides with
+  /// it; without it the chassis reads ``distances``.  A sphere is free
+  /// where the trilinear distance at its centre is at least its radius and
+  /// it lies wholly inside the lattice's box.  The floor-free field's box is
+  /// open below, since that field leaves out the floor and the chassis
+  /// reaches below the lattice.  The planner holds at most one grid;
+  /// calling this replaces it.
+  void set_distance_grid(std::shared_ptr<const float> distances,
+                         std::shared_ptr<const float> without_floor,
+                         const std::array<std::size_t, 3>& size,
+                         const std::array<float, 3>& origin,
+                         const std::array<float, 3>& spacing) {
+    using Grid = vamp::collision::DistanceGrid<float>;
+    Grid::Workspace lattice{};
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+      lattice[axis] = origin[axis];
+      lattice[axis + 3] =
+          origin[axis] + spacing[axis] * static_cast<float>(size[axis] - 1);
+    }
+    std::vector<std::shared_ptr<const float>> fields{std::move(distances)};
+    std::vector<Grid::Workspace> workspaces{lattice};
+    if (without_floor) {
+      fields.push_back(std::move(without_floor));
+      auto open_below = lattice;
+      open_below[2] = -std::numeric_limits<float>::infinity();
+      workspaces.push_back(open_below);
+    }
+    Grid grid(origin[0], origin[1], origin[2], spacing[0], spacing[1],
+              spacing[2], size[0], size[1], size[2], std::move(fields),
+              std::move(workspaces));
+    float_env_.distance_grids.clear();
+    float_env_.distance_grids.emplace_back(std::move(grid));
+    sync_env();
+  }
+
+  /// Drop the distance grid.  Returns ``false`` if there was none.
+  bool remove_distance_grid() {
+    if (float_env_.distance_grids.empty()) return false;
+    float_env_.distance_grids.clear();
+    sync_env();
+    return true;
+  }
+
+  bool has_distance_grid() const { return !float_env_.distance_grids.empty(); }
+
   void add_sphere(const std::array<float, 3>& center, float radius) {
     float_env_.spheres.emplace_back(vamp::collision::Sphere<float>{
         center[0], center[1], center[2], radius});
@@ -155,6 +210,7 @@ class OmplVampPlanner {
   void clear_environment() {
     float_env_ = FloatEnv{};
     env_ = VampEnv{};
+    if (diverse_prm_) diverse_prm_->invalidateEnvironment();
   }
 
   // ── Constraint API ────────────────────────────────────────────────
@@ -174,9 +230,13 @@ class OmplVampPlanner {
     }
     constraints_.push_back(std::make_shared<CompiledConstraint>(
         ambient_dim, co_dim, so_path, symbol_name));
+    diverse_prm_.reset();
   }
 
-  void clear_constraints() { constraints_.clear(); }
+  void clear_constraints() {
+    constraints_.clear();
+    diverse_prm_.reset();
+  }
 
   std::size_t num_constraints() const { return constraints_.size(); }
 
@@ -289,6 +349,81 @@ class OmplVampPlanner {
     }
 
     return result;
+  }
+
+  /// Plan up to ``max_paths`` topologically distinct collision-free paths
+  /// using the persistent OMPL ``DiversePRM`` algorithm over the same
+  /// environment, joint limits, subgroup, constraints, and costs as ``plan``.
+  auto plan_diverse(const Eigen::VectorXd& start, const Eigen::VectorXd& goal,
+                    int max_paths = 4, double time_limit = 10.0,
+                    bool simplify = true, bool interpolate = true,
+                    double resolution = 64.0) -> std::vector<PlanResult> {
+    check_dim_(start.size(), "plan_diverse: start");
+    check_dim_(goal.size(), "plan_diverse: goal");
+    if (max_paths < 1)
+      throw std::invalid_argument("plan_diverse: max_paths must be >= 1.");
+    if (resolution < 0.0)
+      throw std::invalid_argument("plan_diverse: resolution must be >= 0.");
+
+    const bool constrained = !constraints_.empty();
+    if (constrained) {
+      check_constraint_satisfaction(start, "start");
+      check_constraint_satisfaction(goal, "goal");
+    }
+
+    if (!diverse_prm_ || diverse_constrained_ != constrained) {
+      auto [si, active_space] = make_space_information_(constrained);
+      diverse_si_ = std::move(si);
+      diverse_space_ = std::move(active_space);
+      diverse_prm_ = std::make_shared<DiversePRM>(diverse_si_);
+      diverse_constrained_ = constrained;
+    }
+
+    auto pdef = std::make_shared<ob::ProblemDefinition>(diverse_si_);
+    if (!cost_libs_.empty()) {
+      pdef->setOptimizationObjective(build_objective(diverse_si_));
+    }
+
+    ob::ScopedState<> ompl_start(diverse_space_);
+    ob::ScopedState<> ompl_goal(diverse_space_);
+    for (int i = 0; i < active_dim_; ++i) {
+      ompl_start[i] = start[i];
+      ompl_goal[i] = goal[i];
+    }
+    pdef->setStartAndGoalStates(ompl_start, ompl_goal);
+    diverse_prm_->setProblemDefinition(pdef);
+
+    const auto t0 = std::chrono::steady_clock::now();
+    auto paths = diverse_prm_->solveDiverse(
+        ob::timedPlannerTerminationCondition(time_limit),
+        static_cast<std::size_t>(max_paths));
+    const auto t1 = std::chrono::steady_clock::now();
+    const int64_t elapsed_ns =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count();
+
+    std::vector<PlanResult> out;
+    out.reserve(paths.size());
+    og::PathSimplifier simplifier(diverse_si_);
+    for (std::size_t idx = 0; idx < paths.size(); ++idx) {
+      auto& path = paths[idx];
+      if (simplify && idx == 0) {
+        simplifier.reduceVertices(path);
+        simplifier.collapseCloseVertices(path);
+      }
+      if (interpolate) {
+        if (resolution > 0.0)
+          densify_by_resolution(path, diverse_space_, resolution);
+        else
+          path.interpolate();
+      }
+      PlanResult r;
+      r.solved = true;
+      r.planning_time_ns = elapsed_ns;
+      r.path_cost = path.length();
+      r.path = path_to_waypoints_(path);
+      out.push_back(std::move(r));
+    }
+    return out;
   }
 
   // Standalone path simplification — same pipeline OMPL's
@@ -616,8 +751,15 @@ class OmplVampPlanner {
   std::vector<ob::ConstraintPtr> constraints_;
   std::vector<std::shared_ptr<CostLibrary>> cost_libs_;
   std::vector<double> cost_weights_;
+  std::shared_ptr<DiversePRM> diverse_prm_;
+  ob::SpaceInformationPtr diverse_si_;
+  ob::StateSpacePtr diverse_space_;
+  bool diverse_constrained_ = false;
 
-  void sync_env() { env_ = VampEnv(float_env_); }
+  void sync_env() {
+    env_ = VampEnv(float_env_);
+    if (diverse_prm_) diverse_prm_->invalidateEnvironment();
+  }
 
   void check_dim_(Eigen::Index n, const char* what) const {
     if (n != active_dim_)
@@ -691,6 +833,7 @@ class OmplVampPlanner {
     }
     space->setBounds(bounds);
     space_ = space;
+    diverse_prm_.reset();
   }
 
   // Check that *active_q* satisfies every constraint within the
@@ -724,11 +867,16 @@ class OmplVampPlanner {
       -> std::pair<ob::SpaceInformationPtr, ob::StateSpacePtr> {
     ob::StateSpacePtr active_space = space_;
     ob::SpaceInformationPtr si;
+    std::shared_ptr<FastProjectedStateSpace> css;
     if (constrained) {
-      auto intersection = std::make_shared<ob::ConstraintIntersection>(
-          static_cast<unsigned int>(active_dim_), constraints_);
-      auto css =
-          std::make_shared<ob::ProjectedStateSpace>(space_, intersection);
+      ob::ConstraintPtr active_constraint =
+          (constraints_.size() == 1)
+              ? constraints_.front()
+              : std::static_pointer_cast<ob::Constraint>(
+                    std::make_shared<FastConstraintIntersection>(
+                        static_cast<unsigned int>(active_dim_), constraints_));
+      css =
+          std::make_shared<FastProjectedStateSpace>(space_, active_constraint);
       auto csi = std::make_shared<ob::ConstrainedSpaceInformation>(css);
       css->setup();
       si = csi;
@@ -737,20 +885,26 @@ class OmplVampPlanner {
       si = std::make_shared<ob::SpaceInformation>(space_);
     }
 
+    std::shared_ptr<VampBatchValidityChecker> checker;
     if (is_subgroup_) {
-      si->setStateValidityChecker(std::make_shared<SubgroupValidityChecker>(
-          si, env_, active_indices_, frozen_config_));
+      checker = std::make_shared<SubgroupValidityChecker>(
+          si, env_, active_indices_, frozen_config_);
+      si->setStateValidityChecker(checker);
       if (!constrained) {
         si->setMotionValidator(std::make_shared<SubgroupMotionValidator>(
             si, env_, active_indices_, frozen_config_));
       }
     } else {
-      si->setStateValidityChecker(
-          std::make_shared<AutolifeValidityChecker>(si, env_));
+      checker = std::make_shared<AutolifeValidityChecker>(si, env_);
+      si->setStateValidityChecker(checker);
       if (!constrained) {
         si->setMotionValidator(
             std::make_shared<AutolifeMotionValidator>(si, env_));
       }
+    }
+    if (constrained) {
+      si->setMotionValidator(std::make_shared<ConstrainedVampMotionValidator>(
+          si, *css, checker.get()));
     }
     si->setup();
     return {si, active_space};
@@ -809,14 +963,18 @@ class OmplVampPlanner {
     for (auto* s : states) stsp->freeState(s);
     states.clear();
     states.push_back(snap.front());
+    const auto* fps = dynamic_cast<const FastProjectedStateSpace*>(stsp.get());
     for (std::size_t i = 1; i < snap.size(); ++i) {
       double d = stsp->distance(snap[i - 1], snap[i]);
       int n = std::max(1, static_cast<int>(std::ceil(d * resolution)));
-      for (int k = 1; k < n; ++k) {
-        auto* tmp = stsp->allocState();
-        stsp->interpolate(snap[i - 1], snap[i], static_cast<double>(k) / n,
-                          tmp);
-        states.push_back(tmp);
+      if (fps == nullptr ||
+          !fps->densifyEdge(snap[i - 1], snap[i], n, states)) {
+        for (int k = 1; k < n; ++k) {
+          auto* tmp = stsp->allocState();
+          stsp->interpolate(snap[i - 1], snap[i], static_cast<double>(k) / n,
+                            tmp);
+          states.push_back(tmp);
+        }
       }
       states.push_back(snap[i]);
     }
@@ -871,6 +1029,7 @@ class OmplVampPlanner {
     if (name == "prmstar") return std::make_shared<og::PRMstar>(si);
     if (name == "lazyprm") return std::make_shared<og::LazyPRM>(si);
     if (name == "lazyprmstar") return std::make_shared<og::LazyPRMstar>(si);
+    if (name == "diverse_prm") return std::make_shared<DiversePRM>(si);
     if (name == "spars") return std::make_shared<og::SPARS>(si);
     if (name == "spars2") return std::make_shared<og::SPARStwo>(si);
     // Exploration-based

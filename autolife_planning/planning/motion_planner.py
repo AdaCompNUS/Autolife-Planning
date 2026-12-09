@@ -280,6 +280,56 @@ class MotionPlanner:
         """True if a pointcloud is currently registered."""
         return self._planner.has_pointcloud()
 
+    # ── Distance-grid environment ─────────────────────────────────────
+
+    def set_distance_grid(
+        self,
+        distances: np.ndarray,
+        origin: np.ndarray,
+        spacing: float | np.ndarray,
+        without_floor: np.ndarray | None = None,
+    ) -> None:
+        """Set the scene distance grid, replacing any previously-registered grid.
+
+        A sphere is free where the trilinear distance at its centre is at
+        least its radius and it lies wholly inside the lattice's box.  The
+        planner reads float32 C-order arrays in place, without a copy, and
+        keeps them alive: their values must be finite and change only
+        between queries.
+
+        Args:
+            distances: ``(X, Y, Z)`` signed distances (m, positive in free
+                space) at the points of a regular lattice.
+            origin: World position of lattice point ``(0, 0, 0)``.
+            spacing: Lattice spacing (m), one value or one per axis.
+            without_floor: The same scene without the support floor, of the
+                shape of ``distances``.  The chassis reads it, so it may
+                rest on the floor while every other link collides with the
+                floor; its box is open below, since the chassis reaches
+                below the lattice.  Without it the chassis reads
+                ``distances``.
+        """
+        if without_floor is not None:
+            without_floor = np.ascontiguousarray(without_floor, dtype=np.float32)
+        self._planner.set_distance_grid(
+            np.ascontiguousarray(distances, dtype=np.float32),
+            np.asarray(origin, dtype=np.float32).tolist(),
+            np.broadcast_to(np.asarray(spacing, dtype=np.float32), 3).tolist(),
+            without_floor,
+        )
+
+    def remove_distance_grid(self) -> bool:
+        """Drop the distance grid.
+
+        Returns ``False`` if there was no grid to remove.
+        """
+        return self._planner.remove_distance_grid()
+
+    @property
+    def has_distance_grid(self) -> bool:
+        """True if a distance grid is currently registered."""
+        return self._planner.has_distance_grid()
+
     # ── Point cloud filtering ────────────────────────────────────────
 
     def filter_pointcloud(
@@ -492,6 +542,50 @@ class MotionPlanner:
             result.planning_time_ns,
             result.path_cost,
         )
+
+    def plan_diverse(
+        self,
+        start: np.ndarray,
+        goal: np.ndarray,
+        max_paths: int = 4,
+        time_limit: float | None = None,
+    ) -> list[PlanningResult]:
+        """Plan up to ``max_paths`` topologically distinct collision-free paths."""
+        start = np.asarray(start, dtype=np.float64)
+        goal = np.asarray(goal, dtype=np.float64)
+
+        if len(start) != self._ndof:
+            raise ValueError(f"start has {len(start)} DOF, expected {self._ndof}")
+        if len(goal) != self._ndof:
+            raise ValueError(f"goal has {len(goal)} DOF, expected {self._ndof}")
+
+        if not self._planner.validate(start):
+            return [PlanningResult(PlanningStatus.INVALID_START, None, 0, float("inf"))]
+        if not self._planner.validate(goal):
+            return [PlanningResult(PlanningStatus.INVALID_GOAL, None, 0, float("inf"))]
+
+        if time_limit is None:
+            time_limit = self._config.time_limit
+
+        raw = self._planner.plan_diverse(
+            start,
+            goal,
+            int(max_paths),
+            float(time_limit),
+            self._config.simplify,
+            self._config.interpolate,
+            self._config.resolution,
+        )
+        return [
+            PlanningResult(
+                PlanningStatus.SUCCESS,
+                np.array(r.path),
+                r.planning_time_ns,
+                r.path_cost,
+            )
+            for r in raw
+            if r.solved
+        ]
 
     def simplify_path(self, path: np.ndarray, time_limit: float = 1.0) -> np.ndarray:
         """Run OMPL's shortcut-based path simplifier on ``path``.
