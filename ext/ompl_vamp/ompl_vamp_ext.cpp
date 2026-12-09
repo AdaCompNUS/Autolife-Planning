@@ -96,6 +96,11 @@ NB_MODULE(_ompl_vamp, m) {
            nb::arg("planner_name") = "rrtc", nb::arg("time_limit") = 10.0,
            nb::arg("simplify") = true, nb::arg("interpolate") = true,
            nb::arg("resolution") = 64.0)
+      .def("plan_diverse", &OmplVampPlanner::plan_diverse, nb::arg("start"),
+           nb::arg("goal"), nb::arg("max_paths") = 4,
+           nb::arg("time_limit") = 10.0, nb::arg("simplify") = true,
+           nb::arg("interpolate") = true, nb::arg("resolution") = 64.0,
+           nb::call_guard<nb::gil_scoped_release>())
       .def("simplify_path", &OmplVampPlanner::simplify_path, nb::arg("path"),
            nb::arg("time_limit") = 1.0)
       .def("interpolate_path", &OmplVampPlanner::interpolate_path,
